@@ -1,0 +1,906 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.HelmDiffEngine = factory();
+  }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  function decodeHtmlEntities(str) {
+    if (!str) return '';
+    return str
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&');
+  }
+
+  function stripLegacySpanTags(line) {
+    if (!line) return '';
+    return decodeHtmlEntities(line.replace(/<\/?span\b[^>]*>/gi, ''));
+  }
+
+  /**
+   * Accurately classifies a single line from Helm Diff output.
+   * Crucially, only lines starting at column 0 with '+' or '-' are diff changes;
+   * indented YAML list items like '  - envFrom:' or '  -Dhttp.proxyPort=...' remain 'context'.
+   */
+  function classifyDiffLine(rawLine) {
+    const text = stripLegacyDiffLine(rawLine);
+
+    if (/^\+(?!\+\+)/.test(text)) {
+      return { type: 'added', text };
+    }
+    if (/^-(?!--)/.test(text)) {
+      return { type: 'removed', text };
+    }
+    if (/^(?:Error|ERROR|WARN|WARNING):/.test(text)) {
+      return { type: 'error', text };
+    }
+    if (/^[^\s+\-].*?\bhas (?:changed|been added|been removed):$/.test(text.trimEnd())) {
+      return { type: 'resource-header', text };
+    }
+    return { type: 'context', text };
+  }
+
+  function stripLegacyDiffLine(rawLine) {
+    return stripLegacySpanTags(String(rawLine || '').replace(/\r$/, ''));
+  }
+
+  /**
+   * Compiles user-provided exclusion strings into matcher objects.
+   * Supports /regex/flags syntax or case-insensitive key/substring matching.
+   */
+  function compileExclusionPatterns(patterns) {
+    if (!Array.isArray(patterns)) return [];
+    const compiled = [];
+    for (const raw of patterns) {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed) continue;
+
+      if (trimmed.length > 2 && trimmed.startsWith('/') && trimmed.lastIndexOf('/') > 0) {
+        const lastSlash = trimmed.lastIndexOf('/');
+        const body = trimmed.slice(1, lastSlash);
+        const flags = trimmed.slice(lastSlash + 1) || 'i';
+        try {
+          compiled.push({
+            raw: trimmed,
+            type: 'regex',
+            regex: new RegExp(body, flags.includes('i') ? flags : flags + 'i')
+          });
+          continue;
+        } catch (_) {
+          // Fall through to literal match if regex is invalid
+        }
+      }
+
+      const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // Match as YAML key/property or substring
+      compiled.push({
+        raw: trimmed,
+        type: 'literal',
+        lower: trimmed.toLowerCase(),
+        keyRegex: new RegExp('(?:^|[\\s.\\-/])' + escaped + '(?:\\s*[:=]|\\b|$)', 'i')
+      });
+    }
+    return compiled;
+  }
+
+  function lineMatchesPattern(textWithoutDiffPrefix, pattern) {
+    if (pattern.type === 'regex') {
+      return pattern.regex.test(textWithoutDiffPrefix);
+    }
+    return (
+      textWithoutDiffPrefix.toLowerCase().includes(pattern.lower) ||
+      pattern.keyRegex.test(textWithoutDiffPrefix)
+    );
+  }
+
+  function getAlignedBodyAndIndent(lineText, isDiffFormat) {
+    let aligned = lineText;
+    let body = lineText;
+    if (isDiffFormat && /^[+\- ]/.test(lineText)) {
+      aligned = ' ' + lineText.slice(1);
+      body = lineText.slice(1);
+    }
+    const match = aligned.match(/^(\s*)/);
+    const indent = match ? match[1].length : 0;
+    return { indent, body };
+  }
+
+  function isYamlBlockParent(bodyText) {
+    const trimmed = bodyText.trim();
+    if (!trimmed || trimmed.startsWith('#')) return false;
+    // Matches `key:`, `- key:`, `key: |`, `key: >`, `key: |-`, `key: >-` (no inline scalar value)
+    return /^(?:-\s+)?[^:#]+:\s*(?:[|>][+-]?\d*)?(?:\s+#.*)?$/.test(trimmed);
+  }
+
+  /**
+   * Filters lines according to exclusion patterns with optional YAML block-aware child skipping.
+   */
+  function filterLinesWithExclusions(lines, compiledPatterns, options) {
+    const opts = Object.assign({ blockAware: true, isDiffFormat: true }, options || {});
+    if (!compiledPatterns || compiledPatterns.length === 0) {
+      return { lines: lines.slice(), excludedCount: 0 };
+    }
+
+    const result = [];
+    let excludedCount = 0;
+    let skipUntilIndent = null;
+
+    for (let i = 0; i < lines.length; i++) {
+      const item = lines[i];
+      const text = typeof item === 'string' ? item : item.text;
+      const type = typeof item === 'string' ? 'context' : item.type;
+
+      if (type === 'resource-header' || type === 'error') {
+        skipUntilIndent = null;
+        result.push(item);
+        continue;
+      }
+
+      const { indent, body } = getAlignedBodyAndIndent(text, opts.isDiffFormat);
+      const trimmedBody = body.trim();
+
+      if (skipUntilIndent !== null) {
+        if (!trimmedBody || indent > skipUntilIndent) {
+          excludedCount++;
+          continue;
+        }
+        skipUntilIndent = null;
+      }
+
+      const matched = compiledPatterns.some((pat) => lineMatchesPattern(body, pat));
+      if (matched) {
+        excludedCount++;
+        if (opts.blockAware && isYamlBlockParent(body)) {
+          skipUntilIndent = indent;
+        }
+        continue;
+      }
+
+      result.push(item);
+    }
+
+    return { lines: result, excludedCount };
+  }
+
+  /**
+   * Collapses unchanged context lines around diff hunks, similar to `git diff -U<context>`.
+   */
+  function buildCompactHunks(lines, contextLines) {
+    const ctx = typeof contextLines === 'number' ? contextLines : 3;
+    const changeIndices = [];
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i].type;
+      if (t === 'added' || t === 'removed' || t === 'error') {
+        changeIndices.push(i);
+      }
+    }
+
+    if (changeIndices.length === 0) {
+      return [];
+    }
+
+    const keep = new Array(lines.length).fill(false);
+    for (const idx of changeIndices) {
+      const start = Math.max(0, idx - ctx);
+      const end = Math.min(lines.length - 1, idx + ctx);
+      for (let j = start; j <= end; j++) {
+        keep[j] = true;
+      }
+    }
+
+    const out = [];
+    let skipping = false;
+    let skippedCount = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+      if (keep[i]) {
+        if (skipping && skippedCount > 0) {
+          out.push({ type: 'separator', text: `... ${skippedCount} unchanged line${skippedCount === 1 ? '' : 's'} hidden ...` });
+        }
+        skipping = false;
+        skippedCount = 0;
+        out.push(lines[i]);
+      } else {
+        skipping = true;
+        skippedCount++;
+      }
+    }
+
+    if (skipping && skippedCount > 0) {
+      out.push({ type: 'separator', text: `... ${skippedCount} unchanged line${skippedCount === 1 ? '' : 's'} hidden ...` });
+    }
+
+    return out;
+  }
+
+  /**
+   * Splits classified diff lines into per-Kubernetes-resource blocks.
+   */
+  function splitIntoResourceBlocks(classifiedLines) {
+    const resources = [];
+    let current = null;
+
+    for (const line of classifiedLines) {
+      if (line.type === 'resource-header') {
+        if (current) resources.push(current);
+        current = {
+          title: line.text.trim(),
+          lines: []
+        };
+      } else {
+        if (!current) {
+          current = {
+            title: 'Output',
+            lines: []
+          };
+        }
+        current.lines.push(line);
+      }
+    }
+
+    if (current) resources.push(current);
+    return resources;
+  }
+
+  /**
+   * Parses a Helm-vs-Cluster Markdown report generated by helm-diff.ps1.
+   */
+  function parseHelmDiffReport(markdownText) {
+    const lines = String(markdownText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const reportMeta = {
+      title: 'Helm Diff Report',
+      date: '',
+      environment: '',
+      context: '',
+      namespace: '',
+      helmVersion: '',
+      notes: []
+    };
+
+    const microservices = [];
+    let currentMs = null;
+    let inHeader = true;
+    let inPre = false;
+    let preLines = [];
+
+    function flushMs() {
+      if (!currentMs) return;
+      if (inPre) {
+        currentMs.rawPreLines = preLines.slice();
+        inPre = false;
+        preLines = [];
+      }
+      finalizeMsSection(currentMs);
+      microservices.push(currentMs);
+      currentMs = null;
+    }
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+
+      if (!inPre) {
+        const headingMatch = line.match(/^##\s+(.+)$/);
+        if (headingMatch) {
+          inHeader = false;
+          flushMs();
+          currentMs = {
+            name: headingMatch[1].trim(),
+            release: headingMatch[1].trim(),
+            chart: '',
+            values: '',
+            infra: '',
+            rawPreLines: [],
+            errorNotes: [],
+            infoNotes: [],
+            status: 'clean',
+            resources: []
+          };
+          continue;
+        }
+
+        // Capture standalone skip lines emitted between MS sections (e.g. "Chart not found for reportservice - skipping")
+        const skipMatch = line.match(/^(?:Chart not found for|Microservice values not found:.*?- skipping|Infrastructure values not found:.*?- skipping)\s*(.*)$/i);
+        if (skipMatch && !inHeader) {
+          let skippedName = '';
+          const chartSkip = line.match(/^Chart not found for\s+([^\s]+)\s*-\s*skipping/i);
+          const generalSkip = line.match(/-\s*skipping\s+([^\s]+)\s*$/i);
+          if (chartSkip) skippedName = chartSkip[1];
+          else if (generalSkip) skippedName = generalSkip[1];
+
+          if (skippedName) {
+            flushMs();
+            microservices.push({
+              name: skippedName,
+              release: skippedName,
+              chart: '',
+              values: '',
+              infra: '',
+              rawPreLines: [],
+              errorNotes: [],
+              infoNotes: [line.trim()],
+              status: 'skipped',
+              resources: []
+            });
+            continue;
+          }
+        }
+      }
+
+      if (inHeader) {
+        if (line.startsWith('# ')) {
+          reportMeta.title = line.slice(2).trim();
+        } else if (line.startsWith('- Date:')) {
+          reportMeta.date = line.slice(7).trim();
+        } else if (line.startsWith('- Environment:')) {
+          reportMeta.environment = line.slice(14).trim();
+        } else if (line.startsWith('- Kubernetes context:')) {
+          reportMeta.context = line.slice(21).trim();
+        } else if (line.startsWith('- Namespace:')) {
+          reportMeta.namespace = line.slice(12).trim();
+        } else if (line.startsWith('- Helm:')) {
+          reportMeta.helmVersion = line.slice(7).trim();
+        } else if (line.startsWith('> ')) {
+          reportMeta.notes.push(line.slice(2).trim());
+        }
+        continue;
+      }
+
+      if (!currentMs) continue;
+
+      if (!inPre) {
+        if (/^<pre\b/i.test(line.trim())) {
+          inPre = true;
+          preLines = [];
+          // Check if there is inline content right after <pre ...>
+          const afterTag = line.replace(/^.*?<pre\b[^>]*>/i, '');
+          if (afterTag) {
+            if (afterTag.includes('</pre>')) {
+              preLines.push(afterTag.replace(/<\/pre>.*$/i, ''));
+              currentMs.rawPreLines = preLines.slice();
+              inPre = false;
+              preLines = [];
+            } else {
+              preLines.push(afterTag);
+            }
+          }
+          continue;
+        }
+
+        const releaseMatch = line.match(/^- Helm release:\s*`?([^`]+)`?/i);
+        if (releaseMatch) { currentMs.release = releaseMatch[1].trim(); continue; }
+
+        const chartMatch = line.match(/^- Chart:\s*`?([^`]+)`?/i);
+        if (chartMatch) { currentMs.chart = chartMatch[1].trim(); continue; }
+
+        const valuesMatch = line.match(/^- Values:\s*`?([^`]+)`?/i);
+        if (valuesMatch) { currentMs.values = valuesMatch[1].trim(); continue; }
+
+        const infraMatch = line.match(/^- Infra:\s*`?([^`]+)`?/i);
+        if (infraMatch) { currentMs.infra = infraMatch[1].trim(); continue; }
+
+        const errNoteMatch = line.match(/^>\s*\*\*ERROR:\*\*\s*(.+)$/i);
+        if (errNoteMatch) {
+          currentMs.errorNotes.push(errNoteMatch[1].trim());
+          continue;
+        }
+      } else {
+        if (/<\/pre>/i.test(line)) {
+          const beforeEnd = line.replace(/<\/pre>.*$/i, '');
+          if (beforeEnd) preLines.push(beforeEnd);
+          currentMs.rawPreLines = preLines.slice();
+          inPre = false;
+          preLines = [];
+          continue;
+        }
+        preLines.push(line);
+      }
+    }
+
+    flushMs();
+
+    return {
+      mode: 'helm-vs-cluster',
+      meta: reportMeta,
+      microservices
+    };
+  }
+
+  function finalizeMsSection(ms) {
+    const classified = ms.rawPreLines.map(classifyDiffLine);
+    ms.resources = splitIntoResourceBlocks(classified);
+
+    let hasError = ms.errorNotes.length > 0;
+    let hasChanges = false;
+    for (const line of classified) {
+      if (line.type === 'error') hasError = true;
+      if (line.type === 'added' || line.type === 'removed') hasChanges = true;
+    }
+
+    if (hasError) ms.status = 'error';
+    else if (hasChanges) ms.status = 'changed';
+    else ms.status = 'clean';
+  }
+
+  /**
+   * Evaluates a Helm-vs-Cluster MS section with exclusion patterns and view options.
+   */
+  function evaluateClusterMs(ms, compiledPatterns, options) {
+    const opts = Object.assign({ blockAware: true, compact: false, contextLines: 3 }, options || {});
+    if (ms.status === 'skipped') {
+      return {
+        name: ms.name,
+        release: ms.release,
+        chart: ms.chart,
+        values: ms.values,
+        infra: ms.infra,
+        status: 'skipped',
+        addedCount: 0,
+        removedCount: 0,
+        excludedCount: 0,
+        errorNotes: ms.errorNotes,
+        infoNotes: ms.infoNotes,
+        resources: []
+      };
+    }
+
+    let addedCount = 0;
+    let removedCount = 0;
+    let excludedCount = 0;
+    let hasError = ms.errorNotes.length > 0;
+    const evaluatedResources = [];
+
+    for (const res of ms.resources) {
+      const filtered = filterLinesWithExclusions(res.lines, compiledPatterns, {
+        blockAware: opts.blockAware,
+        isDiffFormat: true
+      });
+      excludedCount += filtered.excludedCount;
+
+      let resAdded = 0;
+      let resRemoved = 0;
+      let resError = false;
+      for (const l of filtered.lines) {
+        if (l.type === 'added') { resAdded++; addedCount++; }
+        else if (l.type === 'removed') { resRemoved++; removedCount++; }
+        else if (l.type === 'error') { resError = true; hasError = true; }
+      }
+
+      const displayLines = opts.compact
+        ? buildCompactHunks(filtered.lines, opts.contextLines)
+        : filtered.lines;
+
+      evaluatedResources.push({
+        title: res.title,
+        addedCount: resAdded,
+        removedCount: resRemoved,
+        hasError: resError,
+        lines: displayLines,
+        totalLines: filtered.lines.length
+      });
+    }
+
+    let status = 'clean';
+    if (hasError) status = 'error';
+    else if (addedCount > 0 || removedCount > 0) status = 'changed';
+
+    return {
+      name: ms.name,
+      release: ms.release,
+      chart: ms.chart,
+      values: ms.values,
+      infra: ms.infra,
+      status,
+      addedCount,
+      removedCount,
+      excludedCount,
+      errorNotes: ms.errorNotes,
+      infoNotes: ms.infoNotes,
+      resources: evaluatedResources
+    };
+  }
+
+  // =========================================================================
+  // Env-vs-Env Snapshot Parsing & Manifest Diffing
+  // =========================================================================
+
+  /**
+   * Parses a file generated by helm-env-extract.ps1 (which may contain 1, 2, or more
+   * appended `## Environment Snapshot:` blocks).
+   */
+  function parseEnvSnapshotFile(text) {
+    const lines = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const environments = [];
+    let currentEnv = null;
+    let currentMs = null;
+    let inYaml = false;
+    let yamlLines = [];
+
+    function flushMs() {
+      if (!currentEnv || !currentMs) return;
+      if (inYaml) {
+        currentMs.manifestText = yamlLines.join('\n');
+        inYaml = false;
+        yamlLines = [];
+      }
+      currentEnv.microservices[currentMs.name] = currentMs;
+      currentMs = null;
+    }
+
+    function flushEnv() {
+      flushMs();
+      if (currentEnv) {
+        environments.push(currentEnv);
+        currentEnv = null;
+      }
+    }
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+
+      if (!inYaml) {
+        const envHeader = line.match(/^##\s+Environment Snapshot:\s*(.+)$/i);
+        if (envHeader) {
+          flushEnv();
+          currentEnv = {
+            name: envHeader[1].trim(),
+            date: '',
+            region: '',
+            context: '',
+            namespace: '',
+            helmVersion: '',
+            tag: '',
+            microservices: {}
+          };
+          continue;
+        }
+
+        if (!currentEnv) {
+          // Support simple fallback if file only has `# Environment:` or no header
+          continue;
+        }
+
+        const msHeader = line.match(/^###\s+Microservice:\s*(.+)$/i);
+        if (msHeader) {
+          flushMs();
+          currentMs = {
+            name: msHeader[1].trim(),
+            release: msHeader[1].trim(),
+            status: 'deployed',
+            revision: '',
+            chart: '',
+            appVersion: '',
+            error: '',
+            manifestText: ''
+          };
+          continue;
+        }
+
+        if (!currentMs) {
+          if (line.startsWith('- Date:')) currentEnv.date = line.slice(7).trim();
+          else if (line.startsWith('- Environment:')) currentEnv.name = line.slice(14).trim() || currentEnv.name;
+          else if (line.startsWith('- Region:')) currentEnv.region = line.slice(9).trim();
+          else if (line.startsWith('- Kubernetes context:')) currentEnv.context = line.slice(21).trim();
+          else if (line.startsWith('- Namespace:')) currentEnv.namespace = line.slice(12).trim();
+          else if (line.startsWith('- Helm:')) currentEnv.helmVersion = line.slice(7).trim();
+          else if (line.startsWith('- Tag:')) currentEnv.tag = line.slice(6).trim();
+          continue;
+        }
+
+        if (/^```ya?ml\s*$/i.test(line.trim())) {
+          inYaml = true;
+          yamlLines = [];
+          continue;
+        }
+
+        const relMatch = line.match(/^- Helm release:\s*`?([^`]+)`?/i);
+        if (relMatch) { currentMs.release = relMatch[1].trim(); continue; }
+
+        const stMatch = line.match(/^- Status:\s*`?([^`]+)`?/i);
+        if (stMatch) { currentMs.status = stMatch[1].trim(); continue; }
+
+        const revMatch = line.match(/^- Revision:\s*`?([^`]+)`?/i);
+        if (revMatch) { currentMs.revision = revMatch[1].trim(); continue; }
+
+        const chartMatch = line.match(/^- Chart:\s*`?([^`]+)`?/i);
+        if (chartMatch) { currentMs.chart = chartMatch[1].trim(); continue; }
+
+        const appVerMatch = line.match(/^- AppVersion:\s*`?([^`]+)`?/i);
+        if (appVerMatch) { currentMs.appVersion = appVerMatch[1].trim(); continue; }
+
+        const errMatch = line.match(/^>\s*\*\*ERROR:\*\*\s*(.+)$/i);
+        if (errMatch) {
+          currentMs.error = errMatch[1].trim();
+          currentMs.status = 'error';
+          continue;
+        }
+      } else {
+        if (/^```\s*$/.test(line.trim())) {
+          currentMs.manifestText = yamlLines.join('\n');
+          inYaml = false;
+          yamlLines = [];
+          continue;
+        }
+        yamlLines.push(line);
+      }
+    }
+
+    flushEnv();
+    return environments;
+  }
+
+  /**
+   * Splits a multi-document Kubernetes YAML manifest into keyed resource objects.
+   */
+  function splitK8sManifestDocuments(yamlText) {
+    if (!yamlText || !yamlText.trim()) return [];
+    const rawDocs = yamlText.split(/^---\s*$/m);
+    const docs = [];
+    const seenKeys = Object.create(null);
+
+    for (const raw of rawDocs) {
+      const cleanedLines = raw
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n')
+        .split('\n');
+
+      // Trim leading/trailing blank lines
+      while (cleanedLines.length && !cleanedLines[0].trim()) cleanedLines.shift();
+      while (cleanedLines.length && !cleanedLines[cleanedLines.length - 1].trim()) cleanedLines.pop();
+      if (!cleanedLines.length) continue;
+
+      // Ignore `# Source: ...` comment for matching, or extract kind & metadata.name
+      let kind = 'Resource';
+      let name = '';
+      let sourceComment = '';
+      let inMetadata = false;
+      let metadataIndent = -1;
+
+      for (const l of cleanedLines) {
+        if (l.startsWith('# Source:')) {
+          sourceComment = l.slice(9).trim();
+          continue;
+        }
+        const kindMatch = l.match(/^kind:\s*(.+)$/);
+        if (kindMatch) {
+          kind = kindMatch[1].trim().replace(/^["']|["']$/g, '');
+          inMetadata = false;
+          continue;
+        }
+        if (/^metadata:\s*$/.test(l)) {
+          inMetadata = true;
+          metadataIndent = 0;
+          continue;
+        }
+        if (inMetadata) {
+          const indentMatch = l.match(/^(\s+)/);
+          const indent = indentMatch ? indentMatch[1].length : 0;
+          if (l.trim() && indent <= metadataIndent) {
+            inMetadata = false;
+          } else {
+            const nameMatch = l.match(/^\s+name:\s*(.+)$/);
+            if (nameMatch && !name) {
+              name = nameMatch[1].trim().replace(/^["']|["']$/g, '');
+            }
+          }
+        }
+      }
+
+      const baseKey = name ? `${kind}: ${name}` : (sourceComment ? `${kind} (${sourceComment})` : kind);
+      const count = (seenKeys[baseKey] || 0) + 1;
+      seenKeys[baseKey] = count;
+      const key = count > 1 ? `${baseKey} #${count}` : baseKey;
+
+      docs.push({
+        key,
+        kind,
+        name,
+        lines: cleanedLines.filter((l) => !l.startsWith('# Source:'))
+      });
+    }
+
+    return docs;
+  }
+
+  /**
+   * Computes a line-by-line diff between two arrays of strings using Myers/LCS DP
+   * with common prefix/suffix trimming for speed.
+   */
+  function diffLines(linesA, linesB) {
+    const a = linesA || [];
+    const b = linesB || [];
+
+    let prefix = 0;
+    while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
+      prefix++;
+    }
+
+    let suffix = 0;
+    while (
+      suffix < a.length - prefix &&
+      suffix < b.length - prefix &&
+      a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+    ) {
+      suffix++;
+    }
+
+    const midA = a.slice(prefix, a.length - suffix);
+    const midB = b.slice(prefix, b.length - suffix);
+
+    const out = [];
+    for (let i = 0; i < prefix; i++) {
+      out.push({ type: 'context', text: '  ' + a[i] });
+    }
+
+    if (midA.length === 0 && midB.length === 0) {
+      // Identical
+    } else if (midA.length * midB.length > 4000000) {
+      // Safety fallback for extremely large diffs (>2000x2000)
+      for (const l of midA) out.push({ type: 'removed', text: '- ' + l });
+      for (const l of midB) out.push({ type: 'added', text: '+ ' + l });
+    } else {
+      const m = midA.length;
+      const n = midB.length;
+      const dp = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+
+      for (let i = m - 1; i >= 0; i--) {
+        for (let j = n - 1; j >= 0; j--) {
+          if (midA[i] === midB[j]) {
+            dp[i][j] = dp[i + 1][j + 1] + 1;
+          } else {
+            dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+          }
+        }
+      }
+
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        if (midA[i] === midB[j]) {
+          out.push({ type: 'context', text: '  ' + midA[i] });
+          i++;
+          j++;
+        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+          out.push({ type: 'removed', text: '- ' + midA[i] });
+          i++;
+        } else {
+          out.push({ type: 'added', text: '+ ' + midB[j] });
+          j++;
+        }
+      }
+      while (i < m) {
+        out.push({ type: 'removed', text: '- ' + midA[i++] });
+      }
+      while (j < n) {
+        out.push({ type: 'added', text: '+ ' + midB[j++] });
+      }
+    }
+
+    for (let i = a.length - suffix; i < a.length; i++) {
+      out.push({ type: 'context', text: '  ' + a[i] });
+    }
+
+    return out;
+  }
+
+  /**
+   * Compares Env 1 and Env 2 snapshots across all microservices with exclusion filters.
+   */
+  function evaluateEnvComparison(env1, env2, compiledPatterns, options) {
+    const opts = Object.assign({ blockAware: true, compact: true, contextLines: 3 }, options || {});
+    const allNamesSet = new Set([
+      ...Object.keys((env1 && env1.microservices) || {}),
+      ...Object.keys((env2 && env2.microservices) || {})
+    ]);
+    const allNames = Array.from(allNamesSet);
+
+    const microservices = allNames.map((msName) => {
+      const m1 = env1 && env1.microservices ? env1.microservices[msName] : null;
+      const m2 = env2 && env2.microservices ? env2.microservices[msName] : null;
+
+      const errorNotes = [];
+      if (m1 && m1.error) errorNotes.push(`[${env1.name}] ${m1.error}`);
+      if (m2 && m2.error) errorNotes.push(`[${env2.name}] ${m2.error}`);
+
+      const docs1 = m1 ? splitK8sManifestDocuments(m1.manifestText) : [];
+      const docs2 = m2 ? splitK8sManifestDocuments(m2.manifestText) : [];
+
+      const map1 = new Map(docs1.map((d) => [d.key, d]));
+      const map2 = new Map(docs2.map((d) => [d.key, d]));
+      const resourceKeys = Array.from(new Set([...map1.keys(), ...map2.keys()]));
+
+      let addedCount = 0;
+      let removedCount = 0;
+      let excludedCount = 0;
+      const evaluatedResources = [];
+
+      for (const rKey of resourceKeys) {
+        const d1 = map1.get(rKey);
+        const d2 = map2.get(rKey);
+
+        const filt1 = d1
+          ? filterLinesWithExclusions(d1.lines, compiledPatterns, { blockAware: opts.blockAware, isDiffFormat: false })
+          : { lines: [], excludedCount: 0 };
+        const filt2 = d2
+          ? filterLinesWithExclusions(d2.lines, compiledPatterns, { blockAware: opts.blockAware, isDiffFormat: false })
+          : { lines: [], excludedCount: 0 };
+
+        excludedCount += filt1.excludedCount + filt2.excludedCount;
+
+        const diffed = diffLines(filt1.lines, filt2.lines);
+        let resAdded = 0;
+        let resRemoved = 0;
+        for (const l of diffed) {
+          if (l.type === 'added') { resAdded++; addedCount++; }
+          else if (l.type === 'removed') { resRemoved++; removedCount++; }
+        }
+
+        let titleSuffix = 'has changed';
+        if (!d1 && d2) titleSuffix = `only in ${env2.name}`;
+        else if (d1 && !d2) titleSuffix = `only in ${env1.name}`;
+        else if (resAdded === 0 && resRemoved === 0) titleSuffix = 'identical';
+
+        const displayLines = opts.compact
+          ? buildCompactHunks(diffed, opts.contextLines)
+          : diffed;
+
+        evaluatedResources.push({
+          title: `${rKey} (${titleSuffix})`,
+          addedCount: resAdded,
+          removedCount: resRemoved,
+          hasError: false,
+          lines: displayLines,
+          totalLines: diffed.length
+        });
+      }
+
+      let status = 'clean';
+      if (errorNotes.length > 0) status = 'error';
+      else if (m1 && m1.status === 'not-deployed' && (!m2 || m2.status === 'not-deployed')) status = 'skipped';
+      else if (!m1 && m2) status = 'only-env2';
+      else if (m1 && !m2) status = 'only-env1';
+      else if (addedCount > 0 || removedCount > 0) status = 'changed';
+
+      return {
+        name: msName,
+        release: (m1 && m1.release) || (m2 && m2.release) || msName,
+        env1Meta: m1 ? { status: m1.status, revision: m1.revision, chart: m1.chart, appVersion: m1.appVersion } : null,
+        env2Meta: m2 ? { status: m2.status, revision: m2.revision, chart: m2.chart, appVersion: m2.appVersion } : null,
+        status,
+        addedCount,
+        removedCount,
+        excludedCount,
+        errorNotes,
+        infoNotes: [],
+        resources: evaluatedResources
+      };
+    });
+
+    return {
+      mode: 'env-vs-env',
+      env1,
+      env2,
+      microservices
+    };
+  }
+
+  return {
+    decodeHtmlEntities,
+    stripLegacySpanTags,
+    classifyDiffLine,
+    compileExclusionPatterns,
+    filterLinesWithExclusions,
+    buildCompactHunks,
+    parseHelmDiffReport,
+    evaluateClusterMs,
+    parseEnvSnapshotFile,
+    splitK8sManifestDocuments,
+    diffLines,
+    evaluateEnvComparison
+  };
+}));

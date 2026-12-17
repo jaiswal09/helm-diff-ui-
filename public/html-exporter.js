@@ -1,0 +1,462 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.HelmHtmlExporter = factory();
+  }
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function statusBadgeLabel(status) {
+    switch (status) {
+      case 'changed': return 'CHANGED';
+      case 'clean': return 'NO DIFF';
+      case 'error': return 'ERROR';
+      case 'skipped': return 'SKIPPED';
+      case 'only-env1': return 'ONLY IN ENV 1';
+      case 'only-env2': return 'ONLY IN ENV 2';
+      default: return String(status || '').toUpperCase();
+    }
+  }
+
+  /**
+   * Builds a complete, standalone, interactive HTML report file for sharing.
+   */
+  function generateStandaloneHtmlReport(options) {
+    const {
+      mode,
+      title,
+      tag,
+      selectedMs,
+      exclusions,
+      meta,
+      env1,
+      env2,
+      items
+    } = options;
+
+    const totalAdded = items.reduce((sum, m) => sum + (m.addedCount || 0), 0);
+    const totalRemoved = items.reduce((sum, m) => sum + (m.removedCount || 0), 0);
+    const changedCount = items.filter((m) => m.status === 'changed' || m.status === 'only-env1' || m.status === 'only-env2').length;
+    const errorCount = items.filter((m) => m.status === 'error').length;
+    const cleanCount = items.filter((m) => m.status === 'clean').length;
+    const skippedCount = items.filter((m) => m.status === 'skipped').length;
+    const generatedAt = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+
+    const subtitleHtml = mode === 'env-vs-env'
+      ? `<span><strong>Env 1:</strong> ${escapeHtml(env1 && env1.name || 'Env 1')} ${env1 && env1.region ? '(' + escapeHtml(env1.region) + ')' : ''}</span>
+         <span><strong>Env 2:</strong> ${escapeHtml(env2 && env2.name || 'Env 2')} ${env2 && env2.region ? '(' + escapeHtml(env2.region) + ')' : ''}</span>
+         ${env1 && env1.namespace ? `<span><strong>Namespace:</strong> ${escapeHtml(env1.namespace)}</span>` : ''}`
+      : `${meta && meta.environment ? `<span><strong>Environment:</strong> ${escapeHtml(meta.environment)}</span>` : ''}
+         ${meta && meta.context ? `<span><strong>Context:</strong> ${escapeHtml(meta.context)}</span>` : ''}
+         ${meta && meta.namespace ? `<span><strong>Namespace:</strong> ${escapeHtml(meta.namespace)}</span>` : ''}
+         ${meta && meta.date ? `<span><strong>Report Date:</strong> ${escapeHtml(meta.date)}</span>` : ''}`;
+
+    const exclusionBadges = (exclusions && exclusions.length > 0)
+      ? exclusions.map((p) => `<span class="chip">${escapeHtml(p)}</span>`).join('')
+      : '<span class="muted">None</span>';
+
+    const msCardsHtml = items.map((ms, msIndex) => {
+      const hasContent = ms.resources && ms.resources.length > 0;
+      const metaLine = mode === 'env-vs-env'
+        ? [
+            ms.release ? `Release: <code>${escapeHtml(ms.release)}</code>` : '',
+            ms.env1Meta ? `${escapeHtml(env1.name)}: rev ${escapeHtml(ms.env1Meta.revision || '-')} (${escapeHtml(ms.env1Meta.chart || '-')})` : `${escapeHtml(env1 && env1.name || 'Env 1')}: not found`,
+            ms.env2Meta ? `${escapeHtml(env2.name)}: rev ${escapeHtml(ms.env2Meta.revision || '-')} (${escapeHtml(ms.env2Meta.chart || '-')})` : `${escapeHtml(env2 && env2.name || 'Env 2')}: not found`
+          ].filter(Boolean).join(' &bull; ')
+        : [
+            ms.release ? `Release: <code>${escapeHtml(ms.release)}</code>` : '',
+            ms.chart ? `Chart: <code>${escapeHtml(ms.chart)}</code>` : ''
+          ].filter(Boolean).join(' &bull; ');
+
+      const errorHtml = (ms.errorNotes || []).map((e) => `<div class="alert-error">${escapeHtml(e)}</div>`).join('');
+      const infoHtml = (ms.infoNotes || []).map((n) => `<div class="alert-info">${escapeHtml(n)}</div>`).join('');
+
+      const resourcesHtml = hasContent
+        ? ms.resources.map((res) => {
+            const linesHtml = (res.lines || []).map((line) => {
+              if (line.type === 'separator') {
+                return `<div class="diff-line line-sep"><span class="ln">...</span><span class="code">${escapeHtml(line.text)}</span></div>`;
+              }
+              const cls = line.type === 'added'
+                ? 'line-added'
+                : line.type === 'removed'
+                  ? 'line-removed'
+                  : line.type === 'error'
+                    ? 'line-error'
+                    : 'line-context';
+              const marker = line.type === 'added' ? '+' : line.type === 'removed' ? '-' : line.type === 'error' ? '!' : ' ';
+              return `<div class="diff-line ${cls}"><span class="ln">${marker}</span><span class="code">${escapeHtml(line.text)}</span></div>`;
+            }).join('');
+
+            const emptyNote = (!res.lines || res.lines.length === 0)
+              ? `<div class="resource-empty">No remaining changes after parameter exclusions (${res.totalLines || 0} context lines hidden).</div>`
+              : '';
+
+            return `
+              <div class="resource-card">
+                <div class="resource-header">
+                  <span class="resource-title">${escapeHtml(res.title)}</span>
+                  <span class="resource-stats">
+                    ${res.addedCount > 0 ? `<span class="stat-add">+${res.addedCount}</span>` : ''}
+                    ${res.removedCount > 0 ? `<span class="stat-del">-${res.removedCount}</span>` : ''}
+                    ${res.addedCount === 0 && res.removedCount === 0 && !res.hasError ? `<span class="stat-clean">0 diff</span>` : ''}
+                  </span>
+                </div>
+                <div class="diff-body">${linesHtml}${emptyNote}</div>
+              </div>`;
+          }).join('')
+        : (ms.status === 'clean' ? '<div class="resource-empty">No differences detected.</div>' : '');
+
+      const isOpen = ms.status === 'changed' || ms.status === 'error' || ms.status === 'only-env1' || ms.status === 'only-env2' || items.length === 1;
+
+      return `
+        <details class="ms-card status-${escapeHtml(ms.status)}" data-ms="${escapeHtml(ms.name.toLowerCase())}" data-status="${escapeHtml(ms.status)}" ${isOpen ? 'open' : ''}>
+          <summary class="ms-summary">
+            <div class="ms-title-wrap">
+              <span class="badge badge-${escapeHtml(ms.status)}">${statusBadgeLabel(ms.status)}</span>
+              <span class="ms-name">${escapeHtml(ms.name)}</span>
+              ${ms.excludedCount > 0 ? `<span class="excluded-note">${ms.excludedCount} line(s) excluded</span>` : ''}
+            </div>
+            <div class="ms-counts">
+              ${ms.addedCount > 0 ? `<span class="stat-add">+${ms.addedCount}</span>` : ''}
+              ${ms.removedCount > 0 ? `<span class="stat-del">-${ms.removedCount}</span>` : ''}
+            </div>
+          </summary>
+          <div class="ms-body">
+            ${metaLine ? `<div class="ms-meta">${metaLine}</div>` : ''}
+            ${errorHtml}
+            ${infoHtml}
+            ${resourcesHtml}
+          </div>
+        </details>`;
+    }).join('\n');
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(title || 'Helm Diff Report')}${tag ? ' [' + escapeHtml(tag) + ']' : ''}</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1c222b;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --add-bg: rgba(46, 160, 67, 0.16);
+      --add-text: #7ee787;
+      --del-bg: rgba(248, 81, 73, 0.16);
+      --del-text: #ff7b72;
+      --err-bg: rgba(210, 153, 34, 0.14);
+      --err-text: #f2cc60;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    body.light {
+      --bg: #f6f8fa;
+      --surface: #ffffff;
+      --surface-2: #f0f3f6;
+      --border: #d0d7de;
+      --text: #1f2328;
+      --muted: #656d76;
+      --accent: #0969da;
+      --add-bg: #dafbe1;
+      --add-text: #116329;
+      --del-bg: #ffebe9;
+      --del-text: #cf222e;
+      --err-bg: #fff8c5;
+      --err-text: #9a6700;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+    }
+    .container { max-width: 1360px; margin: 0 auto; }
+    .header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px 24px;
+      margin-bottom: 16px;
+    }
+    .header-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    h1 { margin: 0 0 8px 0; font-size: 22px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .mode-pill {
+      font-size: 12px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(88, 166, 255, 0.15);
+      color: var(--accent);
+      border: 1px solid rgba(88, 166, 255, 0.35);
+      font-weight: 600;
+    }
+    .tag-pill {
+      font-size: 12px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(163, 113, 247, 0.18);
+      color: #d2a8ff;
+      border: 1px solid rgba(163, 113, 247, 0.4);
+      font-weight: 600;
+    }
+    body.light .tag-pill { color: #8250df; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 16px; color: var(--muted); font-size: 13px; margin-top: 6px; }
+    .meta-row strong { color: var(--text); }
+    .exclusions-row { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+    .chip {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+    }
+    .toolbar input, .toolbar select, .toolbar button {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+    }
+    .toolbar button { cursor: pointer; }
+    .toolbar button:hover { border-color: var(--accent); }
+    .ms-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+    .ms-summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 12px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: var(--surface-2);
+      user-select: none;
+    }
+    .ms-summary::-webkit-details-marker { display: none; }
+    .ms-title-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .ms-name { font-weight: 600; font-size: 15px; }
+    .excluded-note { font-size: 12px; color: var(--muted); }
+    .ms-counts { display: flex; gap: 8px; font-family: var(--mono); font-size: 13px; font-weight: 600; }
+    .ms-body { padding: 14px 16px; border-top: 1px solid var(--border); }
+    .ms-meta { font-size: 12px; color: var(--muted); margin-bottom: 12px; word-break: break-all; }
+    .ms-meta code { color: var(--text); font-family: var(--mono); }
+    .badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      letter-spacing: 0.03em;
+    }
+    .badge-changed { background: rgba(88, 166, 255, 0.16); color: var(--accent); }
+    .badge-clean { background: rgba(139, 148, 158, 0.18); color: var(--muted); }
+    .badge-error { background: var(--del-bg); color: var(--del-text); }
+    .badge-skipped { background: var(--err-bg); color: var(--err-text); }
+    .badge-only-env1 { background: var(--del-bg); color: var(--del-text); }
+    .badge-only-env2 { background: var(--add-bg); color: var(--add-text); }
+    .stat-add { color: var(--add-text); font-family: var(--mono); }
+    .stat-del { color: var(--del-text); font-family: var(--mono); }
+    .stat-clean { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+    .alert-error {
+      background: var(--del-bg);
+      color: var(--del-text);
+      border: 1px solid rgba(248, 81, 73, 0.35);
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 13px;
+      margin-bottom: 10px;
+      font-family: var(--mono);
+    }
+    .alert-info {
+      background: var(--err-bg);
+      color: var(--err-text);
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+    .resource-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 10px;
+      overflow: hidden;
+    }
+    .resource-header {
+      background: var(--surface-2);
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .diff-body {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.45;
+      overflow-x: auto;
+      background: var(--bg);
+    }
+    .diff-line {
+      display: flex;
+      white-space: pre;
+      min-width: max-content;
+      padding: 1px 10px 1px 0;
+    }
+    .diff-line .ln {
+      width: 34px;
+      flex-shrink: 0;
+      text-align: center;
+      color: var(--muted);
+      user-select: none;
+    }
+    .line-added { background: var(--add-bg); color: var(--add-text); }
+    .line-added .ln { color: var(--add-text); font-weight: 700; }
+    .line-removed { background: var(--del-bg); color: var(--del-text); }
+    .line-removed .ln { color: var(--del-text); font-weight: 700; }
+    .line-error { background: var(--err-bg); color: var(--err-text); }
+    .line-context { color: var(--text); }
+    .line-sep { background: var(--surface-2); color: var(--muted); font-style: italic; }
+    .resource-empty { padding: 10px 12px; color: var(--muted); font-size: 12.5px; }
+    .muted { color: var(--muted); }
+    @media print {
+      .toolbar { display: none; }
+      body { background: #fff; color: #000; padding: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="header-top">
+        <div>
+          <h1>
+            <span>${escapeHtml(title || 'Helm Diff Report')}</span>
+            <span class="mode-pill">${mode === 'env-vs-env' ? 'Env vs Env' : 'Helm vs Cluster'}</span>
+            ${tag ? `<span class="tag-pill">Tag: ${escapeHtml(tag)}</span>` : ''}
+          </h1>
+          <div class="meta-row">
+            ${subtitleHtml}
+            <span><strong>Scope:</strong> ${escapeHtml(selectedMs || 'ALL')}</span>
+            <span><strong>Exported:</strong> ${escapeHtml(generatedAt)}</span>
+          </div>
+        </div>
+        <div>
+          <button type="button" onclick="document.body.classList.toggle('light')" style="background:var(--surface-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;">Toggle Theme</button>
+        </div>
+      </div>
+      <div class="exclusions-row">
+        <strong>Excluded Parameters:</strong> ${exclusionBadges}
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-label">Microservices</div><div class="kpi-val">${items.length}</div></div>
+      <div class="kpi"><div class="kpi-label">With Changes</div><div class="kpi-val" style="color:var(--accent)">${changedCount}</div></div>
+      <div class="kpi"><div class="kpi-label">No Diff / Clean</div><div class="kpi-val">${cleanCount}</div></div>
+      <div class="kpi"><div class="kpi-label">Errors / Skipped</div><div class="kpi-val" style="color:var(--del-text)">${errorCount + skippedCount}</div></div>
+      <div class="kpi"><div class="kpi-label">Lines Added</div><div class="kpi-val stat-add">+${totalAdded}</div></div>
+      <div class="kpi"><div class="kpi-label">Lines Removed</div><div class="kpi-val stat-del">-${totalRemoved}</div></div>
+    </div>
+
+    <div class="toolbar">
+      <input type="text" id="filterSearch" placeholder="Filter microservice..." oninput="filterCards()" />
+      <select id="filterStatus" onchange="filterCards()">
+        <option value="all">All Statuses</option>
+        <option value="changed">Changed Only</option>
+        <option value="error">Errors Only</option>
+        <option value="clean">No Diff / Clean</option>
+        <option value="skipped">Skipped</option>
+      </select>
+      <button type="button" onclick="setAllOpen(true)">Expand All</button>
+      <button type="button" onclick="setAllOpen(false)">Collapse All</button>
+    </div>
+
+    <div id="cards">
+      ${msCardsHtml}
+    </div>
+  </div>
+  <script>
+    function filterCards() {
+      var q = (document.getElementById('filterSearch').value || '').toLowerCase().trim();
+      var st = document.getElementById('filterStatus').value;
+      var cards = document.querySelectorAll('.ms-card');
+      cards.forEach(function (card) {
+        var name = card.getAttribute('data-ms') || '';
+        var status = card.getAttribute('data-status') || '';
+        var matchName = !q || name.indexOf(q) !== -1;
+        var matchStatus = st === 'all' || status === st || (st === 'changed' && (status === 'only-env1' || status === 'only-env2'));
+        card.style.display = (matchName && matchStatus) ? '' : 'none';
+      });
+    }
+    function setAllOpen(open) {
+      document.querySelectorAll('.ms-card').forEach(function (card) {
+        card.open = open;
+      });
+    }
+  </script>
+</body>
+</html>`;
+  }
+
+  return {
+    escapeHtml,
+    generateStandaloneHtmlReport
+  };
+}));

@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Helm Diff UI — Cluster &amp; Env Comparison</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">HD</div>
+        <div>
+          <h1>Helm Diff UI</h1>
+          <p class="subtitle">Clean Kubernetes &amp; Helm manifest diff viewer with parameter exclusions and shareable HTML export</p>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" aria-label="Comparison Mode">
+        <button type="button" class="mode-tab active" data-mode="helm-vs-cluster" id="tabCluster">
+          Helm vs Cluster
+        </button>
+        <button type="button" class="mode-tab" data-mode="env-vs-env" id="tabEnv">
+          Env vs Env
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-secondary" id="themeToggleBtn" title="Toggle Dark/Light Theme">
+          Light Theme
+        </button>
+        <button type="button" class="btn btn-primary" id="downloadHtmlBtn" disabled>
+          Download HTML
+        </button>
+      </div>
+    </header>
+
+    <!-- Import Section -->
+    <section class="panel import-panel">
+      <!-- Helm vs Cluster Import -->
+      <div id="importClusterPanel" class="import-mode-body">
+        <div class="dropzone" id="clusterDropzone">
+          <div class="dropzone-content">
+            <div class="dropzone-title">Import Helm vs Cluster Report (<code>Diff-*.md</code>)</div>
+            <div class="dropzone-sub">Drag &amp; drop your generated Markdown report here, or choose a file from your computer.</div>
+          </div>
+          <label class="btn btn-secondary file-btn">
+            Choose File
+            <input type="file" id="clusterFileInput" accept=".md,.txt,.log" hidden />
+          </label>
+        </div>
+      </div>
+
+      <!-- Env vs Env Import -->
+      <div id="importEnvPanel" class="import-mode-body hidden">
+        <div class="env-import-grid">
+          <div class="dropzone" id="envCombinedDropzone">
+            <div class="dropzone-content">
+              <div class="dropzone-title">Import Combined Env-to-Env File (Recommended)</div>
+              <div class="dropzone-sub">
+                Drop the single <code>.md</code> file produced by <code>helm-env-extract.ps1</code> (contains Env 1 + appended Env 2).
+              </div>
+            </div>
+            <label class="btn btn-secondary file-btn">
+              Choose Combined File
+              <input type="file" id="envCombinedInput" accept=".md,.txt" hidden />
+            </label>
+          </div>
+
+          <div class="separate-env-box">
+            <div class="separate-title">Or compare two separate snapshot files:</div>
+            <div class="separate-inputs">
+              <label class="btn btn-outline file-btn">
+                <span id="env1FileLabel">Load Env 1 File</span>
+                <input type="file" id="env1FileInput" accept=".md,.txt" hidden />
+              </label>
+              <span class="vs-pill">VS</span>
+              <label class="btn btn-outline file-btn">
+                <span id="env2FileLabel">Load Env 2 File</span>
+                <input type="file" id="env2FileInput" accept=".md,.txt" hidden />
+              </label>
+              <button type="button" class="btn btn-outline hidden" id="swapEnvsBtn" title="Swap Env 1 and Env 2">
+                Swap Envs
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick load from workspace -->
+      <div class="workspace-files-bar" id="workspaceFilesBar">
+        <span class="ws-label">Workspace files:</span>
+        <div class="ws-chips" id="workspaceFileChips">
+          <span class="muted">Checking workspace...</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Controls & Filters -->
+    <section class="panel controls-panel">
+      <div class="controls-grid">
+        <div class="control-group">
+          <label for="msSelect">Microservice (MS)</label>
+          <select id="msSelect" disabled>
+            <option value="ALL">ALL</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="statusFilter">Status Filter</label>
+          <select id="statusFilter" disabled>
+            <option value="all">All Statuses</option>
+            <option value="changed">With Changes Only</option>
+            <option value="error">Errors Only</option>
+            <option value="clean">No Diff / Clean Only</option>
+            <option value="skipped">Skipped Only</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="tagInput">Optional Tag / Branch / Name</label>
+          <input type="text" id="tagInput" placeholder="e.g. release/24.12, feature/cors, QA-signoff" />
+        </div>
+
+        <div class="control-group">
+          <label for="searchInput">Search Inside Diff</label>
+          <input type="text" id="searchInput" placeholder="Filter lines or resource names..." disabled />
+        </div>
+      </div>
+
+      <!-- Multi-Parameter Exclusion Bar -->
+      <div class="exclusions-section">
+        <div class="exclusions-header">
+          <label for="excludeInput">Exclude Parameters (multiple allowed — press Enter or comma to add)</label>
+          <div class="exclusion-toggles">
+            <label class="checkbox-label" title="When enabled, excluding a YAML parent key like 'resources' or 'annotations' also excludes its nested child lines.">
+              <input type="checkbox" id="blockAwareToggle" checked />
+              <span>YAML block-aware exclude</span>
+            </label>
+            <label class="checkbox-label" title="Show only changed hunks with 3 lines of surrounding context.">
+              <input type="checkbox" id="compactViewToggle" checked />
+              <span>Compact diff hunks</span>
+            </label>
+            <button type="button" class="btn-link" id="clearExclusionsBtn">Clear exclusions</button>
+          </div>
+        </div>
+
+        <div class="exclude-input-row">
+          <input
+            type="text"
+            id="excludeInput"
+            placeholder="Type parameter(s), e.g. replicas, resources, SPRING_PROFILES_ACTIVE, /regex/ (comma or Enter)"
+          />
+          <button type="button" class="btn btn-secondary" id="addExcludeBtn">Add Exclude</button>
+        </div>
+
+        <div class="active-exclusions" id="activeExclusionChips"></div>
+
+        <div class="preset-exclusions">
+          <span class="preset-label">Quick presets:</span>
+          <button type="button" class="preset-chip" data-param="kubectl.kubernetes.io/restartedAt">restartedAt</button>
+          <button type="button" class="preset-chip" data-param="clusterIP">clusterIP</button>
+          <button type="button" class="preset-chip" data-param="clusterIPs">clusterIPs</button>
+          <button type="button" class="preset-chip" data-param="image">image</button>
+          <button type="button" class="preset-chip" data-param="helm.sh/chart">helm.sh/chart</button>
+          <button type="button" class="preset-chip" data-param="app.kubernetes.io/version">app version</button>
+          <button type="button" class="preset-chip" data-param="change-cause">change-cause</button>
+          <button type="button" class="preset-chip" data-param="resources">resources</button>
+          <button type="button" class="preset-chip" data-param="replicas">replicas</button>
+          <button type="button" class="preset-chip" data-param="imagePullSecrets">imagePullSecrets</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Report Metadata & KPIs -->
+    <section id="reportSummarySection" class="hidden">
+      <div class="report-banner" id="reportBanner"></div>
+      <div class="kpi-grid" id="kpiGrid"></div>
+    </section>
+
+    <!-- Diff Viewer -->
+    <main id="diffContainer" class="diff-container">
+      <div class="empty-state">
+        <h2>No Diff File Loaded Yet</h2>
+        <p>
+          In <strong>Helm vs Cluster</strong> mode, import a report generated by <code>helm-diff.ps1</code> (like <code>Diff-Prod-20261215.md</code>),
+          or switch to <strong>Env vs Env</strong> to compare two Kubernetes environments generated by <code>helm-env-extract.ps1</code>.
+        </p>
+      </div>
+    </main>
+  </div>
+
+  <script src="/diff-engine.js"></script>
+  <script src="/html-exporter.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
