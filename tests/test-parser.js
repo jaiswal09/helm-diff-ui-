@@ -169,6 +169,133 @@ data:
   assert.ok(html.includes('kubectl.kubernetes.io/restartedAt'));
   assert.ok(html.includes('LOG_LEVEL: INFO'));
 
+  // 5. Kubectl Drift Report parsing, fallback diffing, Kind filter, and direction flip
+  const sampleKubectlReport = `# Kubectl Drift Report
+
+- Date: 2026-12-17 16:10:00
+- Environment: prod-eastus2
+- Kubernetes context: aks-prod
+- Namespace: acm
+- Helm: v4.1.3
+- Tag: hotfix-audit
+
+## addon-management
+
+- Helm release: \`addon-management\`
+
+### Resource: ConfigMap / addon-management-config
+
+- Kind: \`ConfigMap\`
+- Name: \`addon-management-config\`
+- Status: \`changed\`
+
+\`\`\`diff
+diff -u -N /tmp/LIVE /tmp/MERGED
+--- /tmp/LIVE
++++ /tmp/MERGED
+@@ -5,3 +5,3 @@
+ data:
+-  LOGGING_LEVEL_ROOT: DEBUG
++  LOGGING_LEVEL_ROOT: INFO
+\`\`\`
+
+### Resource: SecretProviderClass / azure-keyvault-addon-management
+
+- Kind: \`SecretProviderClass\`
+- Name: \`azure-keyvault-addon-management\`
+- Status: \`unchanged\`
+
+### Resource: Deployment / addon-management
+
+- Kind: \`Deployment\`
+- Name: \`addon-management\`
+- Status: \`fallback-diff\`
+
+> \`kubectl diff\` returned an API validation error; live \`kubectl get\` snapshot captured for comparison
+
+#### Live Cluster YAML
+\`\`\`yaml
+apiVersion: apps/v1
+kind: Deployment
+spec:
+  replicas: 3
+\`\`\`
+
+#### Helm Repo YAML
+\`\`\`yaml
+apiVersion: apps/v1
+kind: Deployment
+spec:
+  replicas: 2
+\`\`\`
+
+### Resource: CronJob / addon-cleanup
+
+- Kind: \`CronJob\`
+- Name: \`addon-cleanup\`
+- Status: \`cluster-only\`
+
+#### Live Cluster YAML
+\`\`\`yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: addon-cleanup
+\`\`\`
+`;
+
+  const kReport = Engine.parseKubectlDiffReport(sampleKubectlReport);
+  assert.equal(kReport.mode, 'kubectl-diff');
+  assert.deepEqual(kReport.kinds, ['ConfigMap', 'CronJob', 'Deployment', 'SecretProviderClass']);
+
+  // Cluster -> Repo direction: manual cluster edits show as '+'
+  const kClusterToRepo = Engine.evaluateKubectlMs(kReport.microservices[0], [], {
+    blockAware: true,
+    compact: true,
+    direction: 'cluster-to-repo',
+    kindFilter: 'ALL'
+  });
+  const cmRes = kClusterToRepo.resources.find((r) => r.kind === 'ConfigMap');
+  assert.ok(cmRes.lines.some((l) => l.type === 'added' && l.text.includes('LOGGING_LEVEL_ROOT: DEBUG')));
+  assert.ok(cmRes.lines.some((l) => l.type === 'removed' && l.text.includes('LOGGING_LEVEL_ROOT: INFO')));
+
+  const depRes = kClusterToRepo.resources.find((r) => r.kind === 'Deployment');
+  assert.ok(depRes.lines.some((l) => l.type === 'added' && l.text.includes('replicas: 3')));
+
+  const cronRes = kClusterToRepo.resources.find((r) => r.kind === 'CronJob');
+  assert.equal(cronRes.addedCount, 4);
+
+  // Kind filter test
+  const onlySpc = Engine.evaluateKubectlMs(kReport.microservices[0], [], {
+    direction: 'cluster-to-repo',
+    kindFilter: 'SecretProviderClass'
+  });
+  assert.equal(onlySpc.resources.length, 1);
+  assert.equal(onlySpc.status, 'clean');
+
+  // Exclusion test on LOGGING_LEVEL_ROOT
+  const kExcl = Engine.compileExclusionPatterns(['LOGGING_LEVEL_ROOT', 'replicas']);
+  const kFiltered = Engine.evaluateKubectlMs(kReport.microservices[0], kExcl, {
+    direction: 'cluster-to-repo',
+    kindFilter: 'Deployment'
+  });
+  assert.equal(kFiltered.addedCount, 0);
+  assert.equal(kFiltered.removedCount, 0);
+
+  const kHtml = Exporter.generateStandaloneHtmlReport({
+    mode: 'kubectl-diff',
+    title: kReport.meta.title,
+    tag: 'hotfix-audit',
+    selectedMs: 'addon-management',
+    exclusions: ['LOGGING_LEVEL_ROOT'],
+    meta: kReport.meta,
+    direction: 'cluster-to-repo',
+    kindFilter: 'ALL',
+    items: [kClusterToRepo]
+  });
+  assert.ok(kHtml.includes('Helm Repo vs kubectl diff'));
+  assert.ok(kHtml.includes('Cluster &rarr; Repo'));
+
   console.log('Unit tests passed!');
 }
 

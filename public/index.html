@@ -24,6 +24,9 @@
         <button type="button" class="mode-tab" data-mode="env-vs-env" id="tabEnv">
           Env vs Env
         </button>
+        <button type="button" class="mode-tab" data-mode="kubectl-diff" id="tabKubectl">
+          Helm Repo vs kubectl diff
+        </button>
       </nav>
 
       <div class="topbar-actions">
@@ -88,6 +91,22 @@
         </div>
       </div>
 
+      <!-- Helm Repo vs kubectl diff Import -->
+      <div id="importKubectlPanel" class="import-mode-body hidden">
+        <div class="dropzone" id="kubectlDropzone">
+          <div class="dropzone-content">
+            <div class="dropzone-title">Import Helm Repo vs Live Cluster Report (<code>KubectlDiff-*.md</code>)</div>
+            <div class="dropzone-sub">
+              Drag &amp; drop the report produced by <code>helm-kubectl-diff.ps1</code> (covers ConfigMap, SecretProviderClass, Deployment, Service, CronJob, and all other K8s resources).
+            </div>
+          </div>
+          <label class="btn btn-secondary file-btn">
+            Choose File
+            <input type="file" id="kubectlFileInput" accept=".md,.txt,.log" hidden />
+          </label>
+        </div>
+      </div>
+
       <!-- Quick load from workspace -->
       <div class="workspace-files-bar" id="workspaceFilesBar">
         <span class="ws-label">Workspace files:</span>
@@ -115,6 +134,21 @@
             <option value="error">Errors Only</option>
             <option value="clean">No Diff / Clean Only</option>
             <option value="skipped">Skipped Only</option>
+          </select>
+        </div>
+
+        <div class="control-group hidden" id="kindFilterGroup">
+          <label for="kindFilter">Kubernetes Resource Kind</label>
+          <select id="kindFilter" disabled>
+            <option value="ALL">ALL Kinds</option>
+          </select>
+        </div>
+
+        <div class="control-group hidden" id="directionGroup">
+          <label for="directionSelect">Diff Direction</label>
+          <select id="directionSelect" disabled>
+            <option value="cluster-to-repo">Cluster &rarr; Repo (+ shows manual cluster edits)</option>
+            <option value="repo-to-cluster">Repo &rarr; Cluster (native kubectl diff)</option>
           </select>
         </div>
 
@@ -169,6 +203,12 @@
           <button type="button" class="preset-chip" data-param="resources">resources</button>
           <button type="button" class="preset-chip" data-param="replicas">replicas</button>
           <button type="button" class="preset-chip" data-param="imagePullSecrets">imagePullSecrets</button>
+          <button type="button" class="preset-chip" data-param="managedFields">managedFields</button>
+          <button type="button" class="preset-chip" data-param="resourceVersion">resourceVersion</button>
+          <button type="button" class="preset-chip" data-param="uid">uid</button>
+          <button type="button" class="preset-chip" data-param="creationTimestamp">creationTimestamp</button>
+          <button type="button" class="preset-chip" data-param="last-applied-configuration">last-applied-configuration</button>
+          <button type="button" class="preset-chip" data-param="status">status</button>
         </div>
       </div>
     </section>

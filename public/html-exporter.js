@@ -41,8 +41,16 @@
       meta,
       env1,
       env2,
+      direction,
+      kindFilter,
       items
     } = options;
+
+    const modeLabel = mode === 'env-vs-env'
+      ? 'Env vs Env'
+      : mode === 'kubectl-diff'
+        ? 'Helm Repo vs kubectl diff'
+        : 'Helm vs Cluster';
 
     const totalAdded = items.reduce((sum, m) => sum + (m.addedCount || 0), 0);
     const totalRemoved = items.reduce((sum, m) => sum + (m.removedCount || 0), 0);
@@ -59,7 +67,9 @@
       : `${meta && meta.environment ? `<span><strong>Environment:</strong> ${escapeHtml(meta.environment)}</span>` : ''}
          ${meta && meta.context ? `<span><strong>Context:</strong> ${escapeHtml(meta.context)}</span>` : ''}
          ${meta && meta.namespace ? `<span><strong>Namespace:</strong> ${escapeHtml(meta.namespace)}</span>` : ''}
-         ${meta && meta.date ? `<span><strong>Report Date:</strong> ${escapeHtml(meta.date)}</span>` : ''}`;
+         ${meta && meta.date ? `<span><strong>Report Date:</strong> ${escapeHtml(meta.date)}</span>` : ''}
+         ${mode === 'kubectl-diff' ? `<span><strong>Direction:</strong> ${direction === 'cluster-to-repo' ? 'Cluster &rarr; Repo (+ manual cluster edits)' : 'Repo &rarr; Cluster (kubectl diff)'}</span>` : ''}
+         ${mode === 'kubectl-diff' && kindFilter && kindFilter !== 'ALL' ? `<span><strong>Kind Filter:</strong> ${escapeHtml(kindFilter)}</span>` : ''}`;
 
     const exclusionBadges = (exclusions && exclusions.length > 0)
       ? exclusions.map((p) => `<span class="chip">${escapeHtml(p)}</span>`).join('')
@@ -87,6 +97,9 @@
               if (line.type === 'separator') {
                 return `<div class="diff-line line-sep"><span class="ln">...</span><span class="code">${escapeHtml(line.text)}</span></div>`;
               }
+              if (line.type === 'hunk') {
+                return `<div class="diff-line line-hunk"><span class="ln">@</span><span class="code">${escapeHtml(line.text)}</span></div>`;
+              }
               const cls = line.type === 'added'
                 ? 'line-added'
                 : line.type === 'removed'
@@ -98,8 +111,11 @@
               return `<div class="diff-line ${cls}"><span class="ln">${marker}</span><span class="code">${escapeHtml(line.text)}</span></div>`;
             }).join('');
 
+            const resNotes = (res.infoNotes || []).map((n) => `<div class="alert-info" style="margin:8px;">${escapeHtml(n)}</div>`).join('')
+              + (res.errorNotes || []).map((e) => `<div class="alert-error" style="margin:8px;">${escapeHtml(e)}</div>`).join('');
+
             const emptyNote = (!res.lines || res.lines.length === 0)
-              ? `<div class="resource-empty">No remaining changes after parameter exclusions (${res.totalLines || 0} context lines hidden).</div>`
+              ? `<div class="resource-empty">${res.resourceStatus === 'unchanged' ? 'Unchanged in live cluster.' : `No remaining changes after parameter exclusions (${res.totalLines || 0} context lines hidden).`}</div>`
               : '';
 
             return `
@@ -112,6 +128,7 @@
                     ${res.addedCount === 0 && res.removedCount === 0 && !res.hasError ? `<span class="stat-clean">0 diff</span>` : ''}
                   </span>
                 </div>
+                ${resNotes}
                 <div class="diff-body">${linesHtml}${emptyNote}</div>
               </div>`;
           }).join('')
@@ -373,6 +390,8 @@
     .line-error { background: var(--err-bg); color: var(--err-text); }
     .line-context { color: var(--text); }
     .line-sep { background: var(--surface-2); color: var(--muted); font-style: italic; }
+    .line-hunk { background: rgba(88, 166, 255, 0.14); color: var(--accent); }
+    .line-hunk .ln { color: var(--accent); font-weight: 700; }
     .resource-empty { padding: 10px 12px; color: var(--muted); font-size: 12.5px; }
     .muted { color: var(--muted); }
     @media print {
@@ -388,7 +407,7 @@
         <div>
           <h1>
             <span>${escapeHtml(title || 'Helm Diff Report')}</span>
-            <span class="mode-pill">${mode === 'env-vs-env' ? 'Env vs Env' : 'Helm vs Cluster'}</span>
+            <span class="mode-pill">${modeLabel}</span>
             ${tag ? `<span class="tag-pill">Tag: ${escapeHtml(tag)}</span>` : ''}
           </h1>
           <div class="meta-row">

@@ -5,9 +5,13 @@
   const Exporter = window.HelmHtmlExporter;
 
   const state = {
-    mode: 'helm-vs-cluster', // 'helm-vs-cluster' | 'env-vs-env'
+    mode: 'helm-vs-cluster', // 'helm-vs-cluster' | 'env-vs-env' | 'kubectl-diff'
     clusterReport: null,
     clusterFileName: '',
+    kubectlReport: null,
+    kubectlFileName: '',
+    kindFilter: 'ALL',
+    direction: 'cluster-to-repo',
     env1: null,
     env2: null,
     env1FileName: '',
@@ -26,10 +30,14 @@
   // DOM refs
   const tabCluster = document.getElementById('tabCluster');
   const tabEnv = document.getElementById('tabEnv');
+  const tabKubectl = document.getElementById('tabKubectl');
   const importClusterPanel = document.getElementById('importClusterPanel');
   const importEnvPanel = document.getElementById('importEnvPanel');
+  const importKubectlPanel = document.getElementById('importKubectlPanel');
   const clusterDropzone = document.getElementById('clusterDropzone');
   const clusterFileInput = document.getElementById('clusterFileInput');
+  const kubectlDropzone = document.getElementById('kubectlDropzone');
+  const kubectlFileInput = document.getElementById('kubectlFileInput');
   const envCombinedDropzone = document.getElementById('envCombinedDropzone');
   const envCombinedInput = document.getElementById('envCombinedInput');
   const env1FileInput = document.getElementById('env1FileInput');
@@ -41,6 +49,10 @@
 
   const msSelect = document.getElementById('msSelect');
   const statusFilter = document.getElementById('statusFilter');
+  const kindFilterGroup = document.getElementById('kindFilterGroup');
+  const kindFilter = document.getElementById('kindFilter');
+  const directionGroup = document.getElementById('directionGroup');
+  const directionSelect = document.getElementById('directionSelect');
   const tagInput = document.getElementById('tagInput');
   const searchInput = document.getElementById('searchInput');
   const excludeInput = document.getElementById('excludeInput');
@@ -65,9 +77,14 @@
     state.mode = mode;
     tabCluster.classList.toggle('active', mode === 'helm-vs-cluster');
     tabEnv.classList.toggle('active', mode === 'env-vs-env');
+    tabKubectl.classList.toggle('active', mode === 'kubectl-diff');
     importClusterPanel.classList.toggle('hidden', mode !== 'helm-vs-cluster');
     importEnvPanel.classList.toggle('hidden', mode !== 'env-vs-env');
+    importKubectlPanel.classList.toggle('hidden', mode !== 'kubectl-diff');
+    kindFilterGroup.classList.toggle('hidden', mode !== 'kubectl-diff');
+    directionGroup.classList.toggle('hidden', mode !== 'kubectl-diff');
     state.selectedMs = 'ALL';
+    refreshKindDropdown();
     refreshMsDropdown();
     render();
   }
@@ -136,6 +153,48 @@
     }
   }
 
+  function loadKubectlContent(fileName, content) {
+    const parsed = Engine.parseKubectlDiffReport(content);
+    state.kubectlReport = parsed;
+    state.kubectlFileName = fileName;
+    state.kindFilter = 'ALL';
+    if (!state.tag && parsed.meta && parsed.meta.tag) {
+      state.tag = parsed.meta.tag;
+      tagInput.value = parsed.meta.tag;
+    }
+    state.selectedMs = 'ALL';
+    if (state.mode !== 'kubectl-diff') {
+      setMode('kubectl-diff');
+    } else {
+      refreshKindDropdown();
+      refreshMsDropdown();
+      render();
+    }
+  }
+
+  function refreshKindDropdown() {
+    if (state.mode !== 'kubectl-diff' || !state.kubectlReport) {
+      kindFilter.disabled = true;
+      directionSelect.disabled = true;
+      kindFilter.innerHTML = '<option value="ALL">ALL Kinds</option>';
+      return;
+    }
+    kindFilter.disabled = false;
+    directionSelect.disabled = false;
+    const kinds = state.kubectlReport.kinds || [];
+    const options = ['<option value="ALL">ALL Kinds</option>'].concat(
+      kinds.map((k) => `<option value="${escapeHtml(k)}">${escapeHtml(k)}</option>`)
+    );
+    kindFilter.innerHTML = options.join('');
+    if (kinds.includes(state.kindFilter)) {
+      kindFilter.value = state.kindFilter;
+    } else {
+      kindFilter.value = 'ALL';
+      state.kindFilter = 'ALL';
+    }
+    directionSelect.value = state.direction;
+  }
+
   function loadCombinedEnvContent(fileName, content) {
     const envs = Engine.parseEnvSnapshotFile(content);
     if (envs.length < 2) {
@@ -202,6 +261,15 @@
     if (state.mode === 'helm-vs-cluster') {
       if (!state.clusterReport) return [];
       return state.clusterReport.microservices.map((ms) => Engine.evaluateClusterMs(ms, compiled, opts));
+    }
+
+    if (state.mode === 'kubectl-diff') {
+      if (!state.kubectlReport) return [];
+      const kOpts = Object.assign({}, opts, {
+        direction: state.direction,
+        kindFilter: state.kindFilter
+      });
+      return state.kubectlReport.microservices.map((ms) => Engine.evaluateKubectlMs(ms, compiled, kOpts));
     }
 
     if (!state.env1 || !state.env2) return [];
@@ -322,20 +390,25 @@
 
     // Render banner
     const tagHtml = state.tag ? `<span class="tag-pill">Tag: ${escapeHtml(state.tag)}</span>` : '';
-    if (state.mode === 'helm-vs-cluster') {
-      const m = state.clusterReport.meta;
+    if (state.mode === 'helm-vs-cluster' || state.mode === 'kubectl-diff') {
+      const isKubectl = state.mode === 'kubectl-diff';
+      const reportObj = isKubectl ? state.kubectlReport : state.clusterReport;
+      const fileName = isKubectl ? state.kubectlFileName : state.clusterFileName;
+      const m = reportObj.meta;
       reportBanner.innerHTML = `
         <div>
           <div class="banner-title">
-            <span>${escapeHtml(m.title || 'Helm Diff Report')}</span>
+            <span>${escapeHtml(m.title || (isKubectl ? 'Kubectl Drift Report' : 'Helm Diff Report'))}</span>
             ${tagHtml}
           </div>
           <div class="banner-meta">
-            ${state.clusterFileName ? `<span><strong>File:</strong> ${escapeHtml(state.clusterFileName)}</span>` : ''}
+            ${fileName ? `<span><strong>File:</strong> ${escapeHtml(fileName)}</span>` : ''}
             ${m.environment ? `<span><strong>Environment:</strong> ${escapeHtml(m.environment)}</span>` : ''}
             ${m.context ? `<span><strong>Context:</strong> ${escapeHtml(m.context)}</span>` : ''}
             ${m.namespace ? `<span><strong>Namespace:</strong> ${escapeHtml(m.namespace)}</span>` : ''}
             ${m.date ? `<span><strong>Date:</strong> ${escapeHtml(m.date)}</span>` : ''}
+            ${isKubectl ? `<span><strong>Direction:</strong> ${state.direction === 'cluster-to-repo' ? 'Cluster &rarr; Repo (+ manual cluster edits)' : 'Repo &rarr; Cluster (kubectl diff)'}</span>` : ''}
+            ${isKubectl && state.kindFilter !== 'ALL' ? `<span><strong>Kind:</strong> ${escapeHtml(state.kindFilter)}</span>` : ''}
           </div>
         </div>
         <div class="expand-controls">
@@ -419,6 +492,9 @@
                 if (line.type === 'separator') {
                   return `<div class="diff-line line-sep"><span class="ln">...</span><span class="code">${escapeHtml(line.text)}</span></div>`;
                 }
+                if (line.type === 'hunk') {
+                  return `<div class="diff-line line-hunk"><span class="ln">@</span><span class="code">${escapeHtml(line.text)}</span></div>`;
+                }
                 const cls =
                   line.type === 'added'
                     ? 'line-added'
@@ -432,9 +508,12 @@
               })
               .join('');
 
+            const resNotes = (res.infoNotes || []).map((n) => `<div class="alert-info" style="margin:8px;">${escapeHtml(n)}</div>`).join('')
+              + (res.errorNotes || []).map((e) => `<div class="alert-error" style="margin:8px;">${escapeHtml(e)}</div>`).join('');
+
             const emptyNote =
               !res.lines || res.lines.length === 0
-                ? `<div class="resource-empty">No remaining changes in this resource (${res.totalLines || 0} unchanged/excluded lines hidden).</div>`
+                ? `<div class="resource-empty">${res.resourceStatus === 'unchanged' ? 'Unchanged in live cluster.' : `No remaining changes in this resource (${res.totalLines || 0} unchanged/excluded lines hidden).`}</div>`
                 : '';
 
             return `
@@ -447,6 +526,7 @@
                     ${res.addedCount === 0 && res.removedCount === 0 && !res.hasError ? `<span class="stat-clean">0 diff</span>` : ''}
                   </span>
                 </div>
+                ${resNotes}
                 <div class="diff-body">${linesHtml}${emptyNote}</div>
               </div>`;
           })
@@ -539,6 +619,8 @@
               setMode('env-vs-env');
               loadSingleEnvContent(state.env1 && !state.env2 ? 2 : 1, name, text);
             }
+          } else if (/^#\s+Kubectl Drift Report/m.test(text) || /^###\s+Resource:/m.test(text)) {
+            loadKubectlContent(name, text);
           } else {
             loadClusterContent(name, text);
           }
@@ -554,9 +636,15 @@
     if (!items || items.length === 0) return;
 
     const isEnv = state.mode === 'env-vs-env';
+    const isKubectl = state.mode === 'kubectl-diff';
+    const activeMeta = isKubectl
+      ? (state.kubectlReport && state.kubectlReport.meta)
+      : (state.clusterReport && state.clusterReport.meta);
     const title = isEnv
       ? `Helm Env Diff — ${state.env1.name} vs ${state.env2.name}`
-      : (state.clusterReport && state.clusterReport.meta && state.clusterReport.meta.title) || 'Helm Diff Report';
+      : isKubectl
+        ? (activeMeta && activeMeta.title) || 'Kubectl Drift Report'
+        : (activeMeta && activeMeta.title) || 'Helm Diff Report';
 
     const html = Exporter.generateStandaloneHtmlReport({
       mode: state.mode,
@@ -564,18 +652,23 @@
       tag: state.tag.trim(),
       selectedMs: state.selectedMs,
       exclusions: state.exclusions,
-      meta: state.clusterReport ? state.clusterReport.meta : null,
+      meta: activeMeta || null,
       env1: state.env1,
       env2: state.env2,
+      direction: state.direction,
+      kindFilter: state.kindFilter,
       items
     });
 
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const safeTag = state.tag.trim().replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '');
     const scope = state.selectedMs === 'ALL' ? 'ALL' : state.selectedMs;
+    const envSlug = ((activeMeta && activeMeta.environment) || 'cluster').replace(/[^a-zA-Z0-9._-]+/g, '-');
     const base = isEnv
       ? `EnvDiff-${state.env1.name}-vs-${state.env2.name}-${scope}`
-      : `HelmDiff-${(state.clusterReport.meta.environment || 'cluster').replace(/[^a-zA-Z0-9._-]+/g, '-')}-${scope}`;
+      : isKubectl
+        ? `KubectlDiff-${envSlug}-${scope}`
+        : `HelmDiff-${envSlug}-${scope}`;
     const filename = `${base}${safeTag ? '-' + safeTag : ''}-${stamp}.html`;
 
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
@@ -592,14 +685,34 @@
   // Event bindings
   tabCluster.addEventListener('click', () => setMode('helm-vs-cluster'));
   tabEnv.addEventListener('click', () => setMode('env-vs-env'));
+  tabKubectl.addEventListener('click', () => setMode('kubectl-diff'));
 
   wireDropzone(clusterDropzone, loadClusterContent);
+  wireDropzone(kubectlDropzone, loadKubectlContent);
   wireDropzone(envCombinedDropzone, loadCombinedEnvContent);
 
   clusterFileInput.addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     if (file) readFileAndRun(file, loadClusterContent);
     e.target.value = '';
+  });
+
+  kubectlFileInput.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) readFileAndRun(file, loadKubectlContent);
+    e.target.value = '';
+  });
+
+  kindFilter.addEventListener('change', (e) => {
+    state.kindFilter = e.target.value;
+    refreshMsDropdown();
+    render();
+  });
+
+  directionSelect.addEventListener('change', (e) => {
+    state.direction = e.target.value;
+    refreshMsDropdown();
+    render();
   });
 
   envCombinedInput.addEventListener('change', (e) => {

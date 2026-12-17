@@ -765,6 +765,16 @@ body {
   font-style: italic;
 }
 
+.line-hunk {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.line-hunk .ln {
+  color: var(--accent);
+  font-weight: 700;
+}
+
 .resource-empty {
   padding: 10px 12px;
   color: var(--muted);
