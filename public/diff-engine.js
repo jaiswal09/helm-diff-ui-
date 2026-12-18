@@ -1308,6 +1308,77 @@
     };
   }
 
+  function stripDiffColumn(text) {
+    if (!text) return '';
+    if (text[0] === '+' || text[0] === '-' || text[0] === ' ') {
+      return text.slice(1);
+    }
+    return text;
+  }
+
+  /**
+   * Pairs consecutive removed/added diff lines into aligned side-by-side rows.
+   */
+  function buildSideBySideRows(lines) {
+    const rows = [];
+    const list = Array.isArray(lines) ? lines : [];
+    let i = 0;
+
+    while (i < list.length) {
+      const item = list[i];
+
+      if (item.type === 'separator' || item.type === 'hunk' || item.type === 'error') {
+        rows.push({
+          kind: 'span',
+          type: item.type,
+          text: item.text
+        });
+        i++;
+        continue;
+      }
+
+      if (item.type === 'context') {
+        const cleanText = stripDiffColumn(item.text);
+        rows.push({
+          kind: 'pair',
+          left: { type: 'context', marker: ' ', text: cleanText },
+          right: { type: 'context', marker: ' ', text: cleanText }
+        });
+        i++;
+        continue;
+      }
+
+      // Collect contiguous removed followed by contiguous added lines
+      const removedRun = [];
+      const addedRun = [];
+      while (i < list.length && list[i].type === 'removed') {
+        removedRun.push(stripDiffColumn(list[i].text));
+        i++;
+      }
+      while (i < list.length && list[i].type === 'added') {
+        addedRun.push(stripDiffColumn(list[i].text));
+        i++;
+      }
+
+      const maxLen = Math.max(removedRun.length, addedRun.length);
+      for (let k = 0; k < maxLen; k++) {
+        const hasLeft = k < removedRun.length;
+        const hasRight = k < addedRun.length;
+        rows.push({
+          kind: 'pair',
+          left: hasLeft
+            ? { type: 'removed', marker: '-', text: removedRun[k] }
+            : { type: 'empty', marker: '', text: '' },
+          right: hasRight
+            ? { type: 'added', marker: '+', text: addedRun[k] }
+            : { type: 'empty', marker: '', text: '' }
+        });
+      }
+    }
+
+    return rows;
+  }
+
   return {
     decodeHtmlEntities,
     stripLegacySpanTags,
@@ -1315,6 +1386,7 @@
     compileExclusionPatterns,
     filterLinesWithExclusions,
     buildCompactHunks,
+    buildSideBySideRows,
     parseHelmDiffReport,
     evaluateClusterMs,
     parseEnvSnapshotFile,

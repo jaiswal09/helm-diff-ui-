@@ -207,6 +207,10 @@
         <div class="exclusions-header">
           <label for="excludeInput">Exclude Parameters (multiple allowed — press Enter or comma to add)</label>
           <div class="exclusion-toggles">
+            <div class="layout-toggle" role="group" aria-label="Diff View Layout">
+              <button type="button" class="layout-btn active" id="viewUnifiedBtn" data-layout="unified">Unified</button>
+              <button type="button" class="layout-btn" id="viewSbsBtn" data-layout="side-by-side">Side-by-Side</button>
+            </div>
             <label class="checkbox-label" title="When enabled, excluding a YAML parent key like 'resources' or 'annotations' also excludes its nested child lines.">
               <input type="checkbox" id="blockAwareToggle" checked />
               <span>YAML block-aware exclude</span>

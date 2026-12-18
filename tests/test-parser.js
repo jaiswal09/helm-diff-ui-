@@ -393,6 +393,35 @@ spec:
   assert.ok(kEnvHtml.includes('Live kubectl'));
   assert.ok(kEnvHtml.includes('Kind Filter:'));
 
+  // 7. Side-by-Side diff pairing & HTML rendering
+  const sbsRows = Engine.buildSideBySideRows([
+    { type: 'context', text: '  data:' },
+    { type: 'removed', text: '-   LOG_LEVEL: DEBUG' },
+    { type: 'added', text: '+   LOG_LEVEL: INFO' },
+    { type: 'added', text: '+   FEATURE_NEW: "true"' }
+  ]);
+  assert.equal(sbsRows.length, 3);
+  assert.equal(sbsRows[0].left.type, 'context');
+  assert.equal(sbsRows[1].left.type, 'removed');
+  assert.equal(sbsRows[1].right.type, 'added');
+  assert.equal(sbsRows[2].left.type, 'empty');
+  assert.equal(sbsRows[2].right.type, 'added');
+
+  const sbsHtml = Exporter.generateStandaloneHtmlReport({
+    mode: 'kubectl-env-vs-env',
+    title: 'kubectl Env vs kubectl Env — dev1 vs qa1',
+    tag: 'sbs-check',
+    selectedMs: 'ALL',
+    exclusions: [],
+    env1: kEnvs[0],
+    env2: kEnvs[1],
+    viewLayout: 'side-by-side',
+    items: kEnvAll.microservices
+  });
+  assert.ok(sbsHtml.includes('class="sbs-table"'));
+  assert.ok(sbsHtml.includes('Env 1 (-): dev1'));
+  assert.ok(sbsHtml.includes('Env 2 (+): qa1'));
+
   console.log('Unit tests passed!');
 }
 

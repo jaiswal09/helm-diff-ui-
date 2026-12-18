@@ -1,10 +1,10 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    module.exports = factory(require('./diff-engine.js'));
   } else {
-    root.HelmHtmlExporter = factory();
+    root.HelmHtmlExporter = factory(root.HelmDiffEngine);
   }
-}(typeof self !== 'undefined' ? self : this, function () {
+}(typeof self !== 'undefined' ? self : this, function (Engine) {
   'use strict';
 
   function escapeHtml(str) {
@@ -28,6 +28,123 @@
     }
   }
 
+  function getSideLabels(options) {
+    const mode = options && options.mode;
+    const env1 = options && options.env1;
+    const env2 = options && options.env2;
+    const direction = options && options.direction;
+
+    if (mode === 'env-vs-env' || mode === 'kubectl-env-vs-env') {
+      return {
+        left: `Env 1 (-): ${(env1 && env1.name) || 'Env 1'}`,
+        right: `Env 2 (+): ${(env2 && env2.name) || 'Env 2'}`
+      };
+    }
+    if (mode === 'kubectl-diff') {
+      return direction === 'cluster-to-repo'
+        ? { left: 'Helm Repo (-)', right: 'Live Cluster (+ Manual Edits)' }
+        : { left: 'Live Cluster (-)', right: 'Helm Repo (+)' };
+    }
+    return { left: 'Live Cluster (- Removed)', right: 'Helm Chart (+ Added)' };
+  }
+
+  function renderUnifiedDiffBody(lines, emptyMsg) {
+    if (!lines || lines.length === 0) {
+      return `<div class="resource-empty">${escapeHtml(emptyMsg)}</div>`;
+    }
+    return lines.map((line) => {
+      if (line.type === 'separator') {
+        return `<div class="diff-line line-sep"><span class="ln">...</span><span class="code">${escapeHtml(line.text)}</span></div>`;
+      }
+      if (line.type === 'hunk') {
+        return `<div class="diff-line line-hunk"><span class="ln">@</span><span class="code">${escapeHtml(line.text)}</span></div>`;
+      }
+      const cls = line.type === 'added'
+        ? 'line-added'
+        : line.type === 'removed'
+          ? 'line-removed'
+          : line.type === 'error'
+            ? 'line-error'
+            : 'line-context';
+      const marker = line.type === 'added' ? '+' : line.type === 'removed' ? '-' : line.type === 'error' ? '!' : ' ';
+      return `<div class="diff-line ${cls}"><span class="ln">${marker}</span><span class="code">${escapeHtml(line.text)}</span></div>`;
+    }).join('');
+  }
+
+  function renderSideBySideDiffBody(lines, sideLabels, emptyMsg) {
+    if (!lines || lines.length === 0) {
+      return `<div class="resource-empty">${escapeHtml(emptyMsg)}</div>`;
+    }
+    const rows = Engine.buildSideBySideRows(lines);
+    const bodyRows = rows.map((row) => {
+      if (row.kind === 'span') {
+        const cls = row.type === 'hunk'
+          ? 'line-hunk'
+          : row.type === 'error'
+            ? 'line-error'
+            : 'line-sep';
+        return `<tr><td colspan="4" class="sbs-span-cell ${cls}">${escapeHtml(row.text)}</td></tr>`;
+      }
+      const leftCls = row.left.type === 'removed'
+        ? 'sbs-cell-removed'
+        : row.left.type === 'empty'
+          ? 'sbs-cell-empty'
+          : 'sbs-cell-context';
+      const rightCls = row.right.type === 'added'
+        ? 'sbs-cell-added'
+        : row.right.type === 'empty'
+          ? 'sbs-cell-empty'
+          : 'sbs-cell-context';
+
+      return `<tr>
+        <td class="sbs-gutter ${leftCls}">${escapeHtml(row.left.marker)}</td>
+        <td class="sbs-code sbs-left-cell ${leftCls}">${escapeHtml(row.left.text)}</td>
+        <td class="sbs-gutter ${rightCls}">${escapeHtml(row.right.marker)}</td>
+        <td class="sbs-code ${rightCls}">${escapeHtml(row.right.text)}</td>
+      </tr>`;
+    }).join('');
+
+    return `<table class="sbs-table">
+      <thead>
+        <tr>
+          <th colspan="2" class="sbs-col-left">${escapeHtml(sideLabels.left)}</th>
+          <th colspan="2">${escapeHtml(sideLabels.right)}</th>
+        </tr>
+      </thead>
+      <tbody>${bodyRows}</tbody>
+    </table>`;
+  }
+
+  function renderResourceCardHtml(res, options) {
+    const opts = options || {};
+    const viewLayout = opts.viewLayout === 'side-by-side' ? 'side-by-side' : 'unified';
+    const sideLabels = opts.sideLabels || getSideLabels(opts);
+    const emptyMsg = res.resourceStatus === 'unchanged'
+      ? 'Unchanged in live cluster.'
+      : `No remaining changes in this resource (${res.totalLines || 0} unchanged/excluded lines hidden).`;
+
+    const resNotes = (res.infoNotes || []).map((n) => `<div class="alert-info" style="margin:8px;">${escapeHtml(n)}</div>`).join('')
+      + (res.errorNotes || []).map((e) => `<div class="alert-error" style="margin:8px;">${escapeHtml(e)}</div>`).join('');
+
+    const bodyHtml = viewLayout === 'side-by-side'
+      ? renderSideBySideDiffBody(res.lines, sideLabels, emptyMsg)
+      : renderUnifiedDiffBody(res.lines, emptyMsg);
+
+    return `
+      <div class="resource-card">
+        <div class="resource-header">
+          <span class="resource-title">${escapeHtml(res.title)}</span>
+          <span class="resource-stats">
+            ${res.addedCount > 0 ? `<span class="stat-add">+${res.addedCount}</span>` : ''}
+            ${res.removedCount > 0 ? `<span class="stat-del">-${res.removedCount}</span>` : ''}
+            ${res.addedCount === 0 && res.removedCount === 0 && !res.hasError ? `<span class="stat-clean">0 diff</span>` : ''}
+          </span>
+        </div>
+        ${resNotes}
+        <div class="diff-body">${bodyHtml}</div>
+      </div>`;
+  }
+
   /**
    * Builds a complete, standalone, interactive HTML report file for sharing.
    */
@@ -43,8 +160,11 @@
       env2,
       direction,
       kindFilter,
+      viewLayout,
       items
     } = options;
+
+    const sideLabels = getSideLabels({ mode, env1, env2, direction });
 
     const modeLabel = mode === 'kubectl-env-vs-env'
       ? 'kubectl Env vs kubectl Env'
@@ -97,46 +217,7 @@
       const infoHtml = (ms.infoNotes || []).map((n) => `<div class="alert-info">${escapeHtml(n)}</div>`).join('');
 
       const resourcesHtml = hasContent
-        ? ms.resources.map((res) => {
-            const linesHtml = (res.lines || []).map((line) => {
-              if (line.type === 'separator') {
-                return `<div class="diff-line line-sep"><span class="ln">...</span><span class="code">${escapeHtml(line.text)}</span></div>`;
-              }
-              if (line.type === 'hunk') {
-                return `<div class="diff-line line-hunk"><span class="ln">@</span><span class="code">${escapeHtml(line.text)}</span></div>`;
-              }
-              const cls = line.type === 'added'
-                ? 'line-added'
-                : line.type === 'removed'
-                  ? 'line-removed'
-                  : line.type === 'error'
-                    ? 'line-error'
-                    : 'line-context';
-              const marker = line.type === 'added' ? '+' : line.type === 'removed' ? '-' : line.type === 'error' ? '!' : ' ';
-              return `<div class="diff-line ${cls}"><span class="ln">${marker}</span><span class="code">${escapeHtml(line.text)}</span></div>`;
-            }).join('');
-
-            const resNotes = (res.infoNotes || []).map((n) => `<div class="alert-info" style="margin:8px;">${escapeHtml(n)}</div>`).join('')
-              + (res.errorNotes || []).map((e) => `<div class="alert-error" style="margin:8px;">${escapeHtml(e)}</div>`).join('');
-
-            const emptyNote = (!res.lines || res.lines.length === 0)
-              ? `<div class="resource-empty">${res.resourceStatus === 'unchanged' ? 'Unchanged in live cluster.' : `No remaining changes after parameter exclusions (${res.totalLines || 0} context lines hidden).`}</div>`
-              : '';
-
-            return `
-              <div class="resource-card">
-                <div class="resource-header">
-                  <span class="resource-title">${escapeHtml(res.title)}</span>
-                  <span class="resource-stats">
-                    ${res.addedCount > 0 ? `<span class="stat-add">+${res.addedCount}</span>` : ''}
-                    ${res.removedCount > 0 ? `<span class="stat-del">-${res.removedCount}</span>` : ''}
-                    ${res.addedCount === 0 && res.removedCount === 0 && !res.hasError ? `<span class="stat-clean">0 diff</span>` : ''}
-                  </span>
-                </div>
-                ${resNotes}
-                <div class="diff-body">${linesHtml}${emptyNote}</div>
-              </div>`;
-          }).join('')
+        ? ms.resources.map((res) => renderResourceCardHtml(res, { viewLayout, sideLabels })).join('')
         : (ms.status === 'clean' ? '<div class="resource-empty">No differences detected.</div>' : '');
 
       const isOpen = ms.status === 'changed' || ms.status === 'error' || ms.status === 'only-env1' || ms.status === 'only-env2' || items.length === 1;
@@ -397,6 +478,34 @@
     .line-sep { background: var(--surface-2); color: var(--muted); font-style: italic; }
     .line-hunk { background: rgba(88, 166, 255, 0.14); color: var(--accent); }
     .line-hunk .ln { color: var(--accent); font-weight: 700; }
+    .sbs-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.45;
+      background: var(--bg);
+    }
+    .sbs-table thead th {
+      background: var(--surface-2);
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 11.5px;
+      font-weight: 600;
+      text-align: left;
+      padding: 5px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sbs-table thead th.sbs-col-left { border-right: 1px solid var(--border); }
+    .sbs-gutter { width: 24px; text-align: center; color: var(--muted); user-select: none; vertical-align: top; padding: 1px 0; }
+    .sbs-code { width: calc(50% - 24px); white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; padding: 1px 10px 1px 4px; }
+    .sbs-left-cell { border-right: 1px solid var(--border); }
+    .sbs-cell-removed { background: var(--del-bg); color: var(--del-text); }
+    .sbs-cell-added { background: var(--add-bg); color: var(--add-text); }
+    .sbs-cell-context { color: var(--text); }
+    .sbs-cell-empty { background: var(--surface-2); opacity: 0.45; }
+    .sbs-span-cell { padding: 3px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .resource-empty { padding: 10px 12px; color: var(--muted); font-size: 12.5px; }
     .muted { color: var(--muted); }
     @media print {
@@ -481,6 +590,8 @@
 
   return {
     escapeHtml,
+    getSideLabels,
+    renderResourceCardHtml,
     generateStandaloneHtmlReport
   };
 }));

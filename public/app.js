@@ -23,6 +23,7 @@
     exclusions: [],
     blockAware: true,
     compact: true,
+    viewLayout: 'unified',
     lastEvaluatedItems: []
   };
 
@@ -67,6 +68,8 @@
   const addExcludeBtn = document.getElementById('addExcludeBtn');
   const clearExclusionsBtn = document.getElementById('clearExclusionsBtn');
   const activeExclusionChips = document.getElementById('activeExclusionChips');
+  const viewUnifiedBtn = document.getElementById('viewUnifiedBtn');
+  const viewSbsBtn = document.getElementById('viewSbsBtn');
   const blockAwareToggle = document.getElementById('blockAwareToggle');
   const compactViewToggle = document.getElementById('compactViewToggle');
   const themeToggleBtn = document.getElementById('themeToggleBtn');
@@ -558,6 +561,12 @@
 
     // Render MS cards
     const activePair = isEnvComparisonMode(state.mode) ? getActiveEnvPair(state.mode) : null;
+    const sideLabels = Exporter.getSideLabels({
+      mode: state.mode,
+      env1: activePair ? activePair.env1 : null,
+      env2: activePair ? activePair.env2 : null,
+      direction: state.direction
+    });
     diffContainer.innerHTML = visibleItems
       .map((ms) => {
         const metaParts =
@@ -581,50 +590,10 @@
         const infoHtml = (ms.infoNotes || []).map((n) => `<div class="alert-info">${escapeHtml(n)}</div>`).join('');
 
         const resourcesHtml = (ms.resources || [])
-          .map((res) => {
-            const linesHtml = (res.lines || [])
-              .map((line) => {
-                if (line.type === 'separator') {
-                  return `<div class="diff-line line-sep"><span class="ln">...</span><span class="code">${escapeHtml(line.text)}</span></div>`;
-                }
-                if (line.type === 'hunk') {
-                  return `<div class="diff-line line-hunk"><span class="ln">@</span><span class="code">${escapeHtml(line.text)}</span></div>`;
-                }
-                const cls =
-                  line.type === 'added'
-                    ? 'line-added'
-                    : line.type === 'removed'
-                      ? 'line-removed'
-                      : line.type === 'error'
-                        ? 'line-error'
-                        : 'line-context';
-                const marker = line.type === 'added' ? '+' : line.type === 'removed' ? '-' : line.type === 'error' ? '!' : ' ';
-                return `<div class="diff-line ${cls}"><span class="ln">${marker}</span><span class="code">${escapeHtml(line.text)}</span></div>`;
-              })
-              .join('');
-
-            const resNotes = (res.infoNotes || []).map((n) => `<div class="alert-info" style="margin:8px;">${escapeHtml(n)}</div>`).join('')
-              + (res.errorNotes || []).map((e) => `<div class="alert-error" style="margin:8px;">${escapeHtml(e)}</div>`).join('');
-
-            const emptyNote =
-              !res.lines || res.lines.length === 0
-                ? `<div class="resource-empty">${res.resourceStatus === 'unchanged' ? 'Unchanged in live cluster.' : `No remaining changes in this resource (${res.totalLines || 0} unchanged/excluded lines hidden).`}</div>`
-                : '';
-
-            return `
-              <div class="resource-card">
-                <div class="resource-header">
-                  <span>${escapeHtml(res.title)}</span>
-                  <span>
-                    ${res.addedCount > 0 ? `<span class="stat-add">+${res.addedCount}</span>` : ''}
-                    ${res.removedCount > 0 ? `<span class="stat-del">-${res.removedCount}</span>` : ''}
-                    ${res.addedCount === 0 && res.removedCount === 0 && !res.hasError ? `<span class="stat-clean">0 diff</span>` : ''}
-                  </span>
-                </div>
-                ${resNotes}
-                <div class="diff-body">${linesHtml}${emptyNote}</div>
-              </div>`;
-          })
+          .map((res) => Exporter.renderResourceCardHtml(res, {
+            viewLayout: state.viewLayout,
+            sideLabels
+          }))
           .join('');
 
         const isOpen =
@@ -755,6 +724,7 @@
       env2: pair ? pair.env2 : null,
       direction: state.direction,
       kindFilter: state.kindFilter,
+      viewLayout: state.viewLayout,
       items
     });
 
@@ -915,6 +885,18 @@
     refreshMsDropdown();
     render();
   });
+
+  function setViewLayout(layout) {
+    state.viewLayout = layout === 'side-by-side' ? 'side-by-side' : 'unified';
+    viewUnifiedBtn.classList.toggle('active', state.viewLayout === 'unified');
+    viewSbsBtn.classList.toggle('active', state.viewLayout === 'side-by-side');
+    if (getEvaluatedAllItems().length > 0) {
+      render();
+    }
+  }
+
+  viewUnifiedBtn.addEventListener('click', () => setViewLayout('unified'));
+  viewSbsBtn.addEventListener('click', () => setViewLayout('side-by-side'));
 
   blockAwareToggle.addEventListener('change', (e) => {
     state.blockAware = e.target.checked;
