@@ -216,13 +216,15 @@
               <input type="range" id="sbsWidthRange" min="20" max="80" value="50" title="Resize left vs right column width" />
               <button type="button" class="btn-link" id="sbsResetBtn">50/50</button>
             </div>
+            <button type="button" class="ms-quote-btn" id="ignoreQuotesGlobalBtn" title="Globally ignore diffs where key and value are identical except for &quot;&quot; and &#39;&#39; across all Microservices">
+              Ignore "" / '' (Global)
+            </button>
+            <button type="button" class="ms-quote-btn" id="ignoreKeyOrderGlobalBtn" title="Globally ignore YAML key/section position differences across all resource sub-files (Deployment, ConfigMap, Service, SecretProviderClass, CronJob, etc.)">
+              Ignore Key Order (Global)
+            </button>
             <label class="checkbox-label" title="When enabled, excluding a YAML parent key like 'resources' or 'annotations' also excludes its nested child lines.">
               <input type="checkbox" id="blockAwareToggle" checked />
               <span>YAML block-aware exclude</span>
-            </label>
-            <label class="checkbox-label" title="Ignore ConfigMap key/section reordering across all ConfigMaps (you can also toggle per ConfigMap).">
-              <input type="checkbox" id="ignoreCmOrderToggle" />
-              <span>Ignore ConfigMap key order</span>
             </label>
             <label class="checkbox-label" title="Show only changed hunks with 3 lines of surrounding context.">
               <input type="checkbox" id="compactViewToggle" checked />

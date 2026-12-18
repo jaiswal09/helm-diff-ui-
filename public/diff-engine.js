@@ -304,16 +304,66 @@
     return a < b ? -1 : a > b ? 1 : 0;
   }
 
-  function sortSimpleYamlMapBlock(lines, baseIndent) {
+  function canonicalizeYamlBlock(lines, baseIndent, isTopLevel) {
+    if (!lines || lines.length === 0) return [];
+    const firstTrimmed = lines.find((l) => l.trim() && !l.trimStart().startsWith('#'));
+    if (!firstTrimmed) return [];
+
+    // Check if this block is a YAML sequence (starts with `- ` at baseIndent)
+    const seqRegex = new RegExp('^\\s{' + baseIndent + '}-(?:\\s|$)');
+    if (seqRegex.test(firstTrimmed)) {
+      const out = [];
+      let i = 0;
+      while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) { i++; continue; }
+        const indMatch = line.match(/^(\s*)/);
+        const ind = indMatch ? indMatch[1].length : 0;
+        if (ind === baseIndent && /^-(?:\s|$)/.test(trimmed)) {
+          const itemLines = [line];
+          i++;
+          while (i < lines.length) {
+            const next = lines[i];
+            const nt = next.trim();
+            const nInd = next.match(/^(\s*)/)[1].length;
+            if (nt && nInd <= baseIndent) break;
+            if (nt) itemLines.push(next);
+            i++;
+          }
+          // Check if the list item is a mapping (`- key: ...`)
+          const listMapMatch = itemLines[0].match(/^(\s*)-\s+([^:#\s][^:#]*?:.*)$/);
+          if (listMapMatch) {
+            const itemPrefixSpaces = listMapMatch[1];
+            const childIndent = itemPrefixSpaces.length + 2;
+            const normalizedMapLines = [
+              ' '.repeat(childIndent) + listMapMatch[2],
+              ...itemLines.slice(1)
+            ];
+            const sortedItem = canonicalizeYamlBlock(normalizedMapLines, childIndent, false);
+            if (sortedItem.length > 0) {
+              sortedItem[0] = itemPrefixSpaces + '- ' + sortedItem[0].slice(childIndent);
+              out.push(...sortedItem);
+            }
+          } else {
+            out.push(...itemLines);
+          }
+        } else {
+          out.push(line);
+          i++;
+        }
+      }
+      return out;
+    }
+
+    // Otherwise, treat as a YAML mapping block
     const entries = [];
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
       const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) {
-        i++;
-        continue;
-      }
+      if (!trimmed || trimmed.startsWith('#')) { i++; continue; }
+
       const match = line.match(/^(\s*)([^:#\s][^:#]*?):(.*)$/);
       const indent = match ? match[1].length : baseIndent;
       if (match && indent === baseIndent) {
@@ -321,28 +371,25 @@
         const rest = match[3];
         const entryLines = [line];
         i++;
-        // Check if value is a literal/folded block scalar (| or >) vs plain multi-line wrapped scalar
         const isBlockScalar = /^\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(rest);
         const childLines = [];
         while (i < lines.length) {
           const next = lines[i];
           const nextTrimmed = next.trim();
-          const nextIndentMatch = next.match(/^(\s*)/);
-          const nextIndent = nextIndentMatch ? nextIndentMatch[1].length : 0;
+          const nextIndent = next.match(/^(\s*)/)[1].length;
           if (nextTrimmed && nextIndent <= baseIndent) break;
           if (!nextTrimmed && !isBlockScalar) { i++; continue; }
           childLines.push(next);
           i++;
         }
-        if (childLines.length > 0 && !isBlockScalar && !/^\s*$/.test(rest)) {
-          // Fold wrapped plain scalar continuation lines onto the same line with a single space
+
+        if (childLines.length > 0 && !isBlockScalar && !/^\s*$/.test(rest) && !/^\s*[\{\[]/.test(rest)) {
           const joined = line.replace(/\s+$/, '') + ' ' + childLines.map((c) => c.trim()).join(' ');
           entries.push({ key, lines: [joined] });
         } else if (childLines.length > 0 && /^\s*$/.test(rest) && !isBlockScalar) {
-          // Nested map (e.g. metadata.labels or metadata.annotations)
-          const subIndentMatch = childLines.find((c) => c.trim()).match(/^(\s*)/);
-          const subIndent = subIndentMatch ? subIndentMatch[1].length : baseIndent + 2;
-          const sortedSub = sortSimpleYamlMapBlock(childLines, subIndent);
+          const subFirst = childLines.find((c) => c.trim());
+          const subIndent = subFirst ? subFirst.match(/^(\s*)/)[1].length : baseIndent + 2;
+          const sortedSub = canonicalizeYamlBlock(childLines, subIndent, false);
           entries.push({ key, lines: [line, ...sortedSub] });
         } else {
           entries.push({ key, lines: entryLines.concat(childLines) });
@@ -353,7 +400,22 @@
       }
     }
 
-    entries.sort((a, b) => compareAscii(a.key, b.key));
+    if (isTopLevel) {
+      const preferredOrder = ['apiVersion', 'kind', 'metadata', 'immutable', 'spec', 'data', 'binaryData', 'rules', 'subjects', 'roleRef'];
+      const rank = (k) => {
+        const idx = preferredOrder.indexOf(k);
+        return idx === -1 ? preferredOrder.length : idx;
+      };
+      entries.sort((a, b) => {
+        const ra = rank(a.key);
+        const rb = rank(b.key);
+        if (ra !== rb) return ra - rb;
+        return compareAscii(a.key, b.key);
+      });
+    } else {
+      entries.sort((a, b) => compareAscii(a.key, b.key));
+    }
+
     const out = [];
     for (const e of entries) {
       out.push(...e.lines);
@@ -362,56 +424,19 @@
   }
 
   /**
-   * Canonicalizes a ConfigMap YAML document by stripping `# Source:` comments,
-   * ordering top-level sections, sorting `metadata` and `data`/`binaryData` keys,
+   * Canonicalizes any Kubernetes YAML resource document by stripping `# Source:` comments,
+   * sorting mapping keys recursively (preserving sequence element order while sorting keys inside each element),
    * and folding multi-line wrapped plain scalar values.
    */
-  function canonicalizeConfigMapLines(rawLines) {
+  function canonicalizeYamlLines(rawLines) {
     const lines = (rawLines || []).filter((l) => !l.trimStart().startsWith('# Source:'));
-    const sections = new Map();
-    let i = 0;
+    const firstNonEmpty = lines.find((l) => l.trim() && !l.trimStart().startsWith('#'));
+    const baseIndent = firstNonEmpty ? firstNonEmpty.match(/^(\s*)/)[1].length : 0;
+    return canonicalizeYamlBlock(lines, baseIndent, baseIndent === 0);
+  }
 
-    while (i < lines.length) {
-      const line = lines[i];
-      const topMatch = line.match(/^([^\s:#][^:]*?):(.*)$/);
-      if (!topMatch) {
-        i++;
-        continue;
-      }
-      const key = topMatch[1].trim();
-      const blockLines = [line];
-      i++;
-      while (i < lines.length) {
-        const next = lines[i];
-        if (next.trim() && !/^\s/.test(next)) break;
-        if (next.trim()) blockLines.push(next);
-        i++;
-      }
-
-      if ((key === 'data' || key === 'binaryData' || key === 'metadata') && blockLines.length > 1) {
-        const childLines = blockLines.slice(1);
-        const firstNonEmpty = childLines.find((c) => c.trim());
-        const childIndent = firstNonEmpty ? firstNonEmpty.match(/^(\s*)/)[1].length : 2;
-        const sortedChildren = sortSimpleYamlMapBlock(childLines, childIndent);
-        sections.set(key, [blockLines[0], ...sortedChildren]);
-      } else {
-        sections.set(key, blockLines);
-      }
-    }
-
-    const preferredOrder = ['apiVersion', 'kind', 'metadata', 'immutable', 'data', 'binaryData'];
-    const orderedKeys = [];
-    for (const k of preferredOrder) {
-      if (sections.has(k)) orderedKeys.push(k);
-    }
-    const remaining = Array.from(sections.keys()).filter((k) => !preferredOrder.includes(k)).sort(compareAscii);
-    orderedKeys.push(...remaining);
-
-    const out = [];
-    for (const k of orderedKeys) {
-      out.push(...sections.get(k));
-    }
-    return out;
+  function canonicalizeConfigMapLines(rawLines) {
+    return canonicalizeYamlLines(rawLines);
   }
 
   function isConfigMapResource(kind, title) {
@@ -420,9 +445,9 @@
     return false;
   }
 
-  function shouldIgnoreConfigMapOrder(opts, resourceKey, isCm) {
-    if (!isCm) return false;
-    if (opts.ignoreConfigMapOrder === true) return true;
+  function shouldIgnoreKeyOrder(opts, resourceKey) {
+    if (opts.ignoreKeyOrder === true || opts.ignoreConfigMapOrder === true) return true;
+    if (opts.ignoreKeyOrderMap && resourceKey && opts.ignoreKeyOrderMap[resourceKey]) return true;
     if (opts.ignoreConfigMapOrderMap && resourceKey && opts.ignoreConfigMapOrderMap[resourceKey]) return true;
     return false;
   }
@@ -782,7 +807,7 @@
     for (const res of ms.resources) {
       const isCm = isConfigMapResource('', res.title);
       const resourceKey = `${ms.name}::${isCm ? 'ConfigMap' : 'Resource'}::${res.title}`;
-      const ignoreOrder = shouldIgnoreConfigMapOrder(opts, resourceKey, isCm);
+      const ignoreOrder = shouldIgnoreKeyOrder(opts, resourceKey);
 
       const filtered = filterLinesWithExclusions(res.lines, compiledPatterns, {
         blockAware: opts.blockAware,
@@ -1190,10 +1215,10 @@
 
         const isCm = isConfigMapResource(docKind, rKey);
         const resourceKey = `${msName}::${docKind}::${rKey}`;
-        const ignoreOrder = shouldIgnoreConfigMapOrder(opts, resourceKey, isCm);
+        const ignoreOrder = shouldIgnoreKeyOrder(opts, resourceKey);
 
-        const raw1 = d1 ? (ignoreOrder ? canonicalizeConfigMapLines(d1.lines) : d1.lines) : [];
-        const raw2 = d2 ? (ignoreOrder ? canonicalizeConfigMapLines(d2.lines) : d2.lines) : [];
+        const raw1 = d1 ? (ignoreOrder ? canonicalizeYamlLines(d1.lines) : d1.lines) : [];
+        const raw2 = d2 ? (ignoreOrder ? canonicalizeYamlLines(d2.lines) : d2.lines) : [];
 
         const filt1 = d1
           ? filterLinesWithExclusions(raw1, compiledPatterns, { blockAware: opts.blockAware, isDiffFormat: false })
@@ -1574,7 +1599,7 @@
 
       const isCm = isConfigMapResource(res.kind, res.title);
       const resourceKey = `${ms.name}::${res.kind}::${res.name || res.title}`;
-      const ignoreOrder = shouldIgnoreConfigMapOrder(opts, resourceKey, isCm);
+      const ignoreOrder = shouldIgnoreKeyOrder(opts, resourceKey);
 
       if (res.status === 'changed') {
         const classified = res.diffLines
@@ -1596,8 +1621,8 @@
         let repoRaw = (res.repoYaml || '').split('\n').filter((l) => l !== '');
 
         if (ignoreOrder) {
-          liveRaw = canonicalizeConfigMapLines(liveRaw);
-          repoRaw = canonicalizeConfigMapLines(repoRaw);
+          liveRaw = canonicalizeYamlLines(liveRaw);
+          repoRaw = canonicalizeYamlLines(repoRaw);
         }
 
         const filtLive = filterLinesWithExclusions(liveRaw, compiledPatterns, {
@@ -1787,6 +1812,7 @@
     normalizeYamlLineForQuoteCompare,
     suppressQuoteOnlyDiffs,
     suppressReorderedDiffEntries,
+    canonicalizeYamlLines,
     canonicalizeConfigMapLines,
     buildCompactHunks,
     buildSideBySideRows,

@@ -25,8 +25,9 @@
     compact: true,
     viewLayout: 'unified',
     sbsLeftPct: 50,
-    ignoreConfigMapOrder: false,
-    ignoreConfigMapOrderByRes: Object.create(null),
+    ignoreKeyOrderGlobal: false,
+    ignoreKeyOrderByRes: Object.create(null),
+    ignoreQuotesGlobal: false,
     ignoreQuotesByMs: Object.create(null),
     lastEvaluatedItems: []
   };
@@ -79,7 +80,8 @@
   const sbsSplitLabel = document.getElementById('sbsSplitLabel');
   const sbsResetBtn = document.getElementById('sbsResetBtn');
   const blockAwareToggle = document.getElementById('blockAwareToggle');
-  const ignoreCmOrderToggle = document.getElementById('ignoreCmOrderToggle');
+  const ignoreQuotesGlobalBtn = document.getElementById('ignoreQuotesGlobalBtn');
+  const ignoreKeyOrderGlobalBtn = document.getElementById('ignoreKeyOrderGlobalBtn');
   const compactViewToggle = document.getElementById('compactViewToggle');
   const themeToggleBtn = document.getElementById('themeToggleBtn');
   const downloadHtmlBtn = document.getElementById('downloadHtmlBtn');
@@ -353,15 +355,15 @@
       blockAware: state.blockAware,
       compact: state.compact,
       contextLines: 3,
-      ignoreConfigMapOrder: state.ignoreConfigMapOrder,
-      ignoreConfigMapOrderMap: state.ignoreConfigMapOrderByRes
+      ignoreKeyOrder: state.ignoreKeyOrderGlobal,
+      ignoreKeyOrderMap: state.ignoreKeyOrderByRes
     };
 
     if (state.mode === 'helm-vs-cluster') {
       if (!state.clusterReport) return [];
       return state.clusterReport.microservices.map((ms) =>
         Engine.evaluateClusterMs(ms, compiled, Object.assign({}, baseOpts, {
-          ignoreQuotes: Boolean(state.ignoreQuotesByMs[ms.name])
+          ignoreQuotes: state.ignoreQuotesGlobal || Boolean(state.ignoreQuotesByMs[ms.name])
         }))
       );
     }
@@ -372,7 +374,7 @@
         Engine.evaluateKubectlMs(ms, compiled, Object.assign({}, baseOpts, {
           direction: state.direction,
           kindFilter: state.kindFilter,
-          ignoreQuotes: Boolean(state.ignoreQuotesByMs[ms.name])
+          ignoreQuotes: state.ignoreQuotesGlobal || Boolean(state.ignoreQuotesByMs[ms.name])
         }))
       );
     }
@@ -381,6 +383,7 @@
     if (!pair.env1 || !pair.env2) return [];
     const comparison = Engine.evaluateEnvComparison(pair.env1, pair.env2, compiled, Object.assign({}, baseOpts, {
       kindFilter: state.kindFilter,
+      ignoreQuotes: state.ignoreQuotesGlobal,
       ignoreQuotesMap: state.ignoreQuotesByMs
     }));
     return comparison.microservices;
@@ -976,7 +979,14 @@
     }
   });
 
-  // Per-Microservice "Ignore Quotes" & Per-ConfigMap "Ignore Key Order" button handlers
+  function syncGlobalToggleButtons() {
+    ignoreQuotesGlobalBtn.classList.toggle('active', state.ignoreQuotesGlobal);
+    ignoreQuotesGlobalBtn.textContent = state.ignoreQuotesGlobal ? 'Quotes Ignored (Global)' : 'Ignore "" / \'\' (Global)';
+    ignoreKeyOrderGlobalBtn.classList.toggle('active', state.ignoreKeyOrderGlobal);
+    ignoreKeyOrderGlobalBtn.textContent = state.ignoreKeyOrderGlobal ? 'Key Order Ignored (Global)' : 'Ignore Key Order (Global)';
+  }
+
+  // Per-Microservice "Ignore Quotes" & Per-Sub-File "Ignore Key Order" button handlers
   diffContainer.addEventListener('click', (e) => {
     const quoteBtn = e.target.closest('button[data-quote-ms]');
     if (quoteBtn) {
@@ -984,34 +994,46 @@
       e.stopPropagation();
       const msName = quoteBtn.getAttribute('data-quote-ms');
       if (!msName) return;
-      state.ignoreQuotesByMs[msName] = !state.ignoreQuotesByMs[msName];
+      if (state.ignoreQuotesGlobal) {
+        state.ignoreQuotesGlobal = false;
+        state.ignoreQuotesByMs[msName] = false;
+        syncGlobalToggleButtons();
+      } else {
+        state.ignoreQuotesByMs[msName] = !state.ignoreQuotesByMs[msName];
+      }
       refreshMsDropdown();
       render();
       return;
     }
 
-    const cmOrderBtn = e.target.closest('button[data-cm-order-key]');
-    if (cmOrderBtn) {
+    const resOrderBtn = e.target.closest('button[data-res-order-key]');
+    if (resOrderBtn) {
       e.preventDefault();
       e.stopPropagation();
-      const rKey = cmOrderBtn.getAttribute('data-cm-order-key');
+      const rKey = resOrderBtn.getAttribute('data-res-order-key');
       if (!rKey) return;
-      const currentlyActive = state.ignoreConfigMapOrder || Boolean(state.ignoreConfigMapOrderByRes[rKey]);
-      if (state.ignoreConfigMapOrder && currentlyActive) {
-        // If global was on, turn global off and keep other ConfigMaps off, or toggle this one off
-        state.ignoreConfigMapOrder = false;
-        ignoreCmOrderToggle.checked = false;
-        state.ignoreConfigMapOrderByRes[rKey] = false;
+      if (state.ignoreKeyOrderGlobal) {
+        state.ignoreKeyOrderGlobal = false;
+        state.ignoreKeyOrderByRes[rKey] = false;
+        syncGlobalToggleButtons();
       } else {
-        state.ignoreConfigMapOrderByRes[rKey] = !state.ignoreConfigMapOrderByRes[rKey];
+        state.ignoreKeyOrderByRes[rKey] = !state.ignoreKeyOrderByRes[rKey];
       }
       refreshMsDropdown();
       render();
     }
   });
 
-  ignoreCmOrderToggle.addEventListener('change', (e) => {
-    state.ignoreConfigMapOrder = e.target.checked;
+  ignoreQuotesGlobalBtn.addEventListener('click', () => {
+    state.ignoreQuotesGlobal = !state.ignoreQuotesGlobal;
+    syncGlobalToggleButtons();
+    refreshMsDropdown();
+    render();
+  });
+
+  ignoreKeyOrderGlobalBtn.addEventListener('click', () => {
+    state.ignoreKeyOrderGlobal = !state.ignoreKeyOrderGlobal;
+    syncGlobalToggleButtons();
     refreshMsDropdown();
     render();
   });

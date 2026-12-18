@@ -589,6 +589,105 @@ data:
   assert.equal(movedRes.reorderedCount, 1);
   assert.equal(movedRes.lines.filter((l) => l.type === 'added' || l.type === 'removed').length, 0);
 
+  // 12. Generalized key-order ignoring on ALL sub-files (Deployment, Service) + global ignoreQuotes
+  const deployEnv1 = {
+    name: 'dev1',
+    microservices: {
+      api: {
+        name: 'api',
+        release: 'api',
+        status: 'deployed',
+        manifestText: `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: acm
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: api
+          ports:
+            - containerPort: 8000
+              protocol: TCP
+          resources:
+            limits:
+              cpu: "2"
+              memory: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-svc
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8000
+      protocol: TCP`
+      }
+    }
+  };
+  const deployEnv2 = {
+    name: 'qa1',
+    microservices: {
+      api: {
+        name: 'api',
+        release: 'api',
+        status: 'deployed',
+        manifestText: `kind: Deployment
+apiVersion: apps/v1
+spec:
+  template:
+    spec:
+      containers:
+        - ports:
+            - protocol: TCP
+              containerPort: 8000
+          resources:
+            limits:
+              memory: 2Gi
+              cpu: 2
+          name: api
+  replicas: "2"
+metadata:
+  namespace: acm
+  name: api
+---
+kind: Service
+apiVersion: v1
+metadata:
+  name: api-svc
+spec:
+  ports:
+    - protocol: TCP
+      port: 8000
+  type: ClusterIP`
+      }
+    }
+  };
+
+  const rawDeployCmp = Engine.evaluateEnvComparison(deployEnv1, deployEnv2, [], {
+    ignoreKeyOrder: false,
+    ignoreQuotes: false
+  });
+  assert.equal(rawDeployCmp.microservices[0].status, 'changed');
+
+  const globalCleanCmp = Engine.evaluateEnvComparison(deployEnv1, deployEnv2, [], {
+    ignoreKeyOrder: true,
+    ignoreQuotes: true
+  });
+  assert.equal(globalCleanCmp.microservices[0].status, 'clean');
+  assert.equal(globalCleanCmp.microservices[0].addedCount, 0);
+  assert.equal(globalCleanCmp.microservices[0].removedCount, 0);
+  assert.ok(globalCleanCmp.microservices[0].resources.every((r) => r.ignoreKeyOrder === true));
+
+  const cardHtml = Exporter.renderResourceCardHtml(globalCleanCmp.microservices[0].resources[0], {
+    showInteractiveControls: true
+  });
+  assert.ok(cardHtml.includes('data-res-order-key='));
+  assert.ok(cardHtml.includes('Key Order Ignored'));
+
   console.log('Unit tests passed!');
 }
 

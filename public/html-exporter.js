@@ -136,9 +136,9 @@
       ? renderSideBySideDiffBody(res.lines, sideLabels, emptyMsg)
       : renderUnifiedDiffBody(res.lines, emptyMsg);
 
-    const cmOrderBtn = opts.showInteractiveControls && res.isConfigMap
-      ? `<button type="button" class="ms-quote-btn ${res.ignoreKeyOrder ? 'active' : ''}" data-cm-order-key="${escapeHtml(res.resourceKey)}" title="Ignore key/section position differences inside this ConfigMap">${res.ignoreKeyOrder ? 'Key Order Ignored' : 'Ignore Key Order'}</button>`
-      : (res.isConfigMap && res.ignoreKeyOrder ? '<span class="excluded-note">Key Order Ignored</span>' : '');
+    const keyOrderBtn = opts.showInteractiveControls && res.resourceKey
+      ? `<button type="button" class="ms-quote-btn ${res.ignoreKeyOrder ? 'active' : ''}" data-res-order-key="${escapeHtml(res.resourceKey)}" title="Ignore YAML key/section position differences inside this sub-file">${res.ignoreKeyOrder ? 'Key Order Ignored' : 'Ignore Key Order'}</button>`
+      : (res.ignoreKeyOrder ? '<span class="excluded-note">Key Order Ignored</span>' : '');
 
     const resHasDiff = res.addedCount > 0 || res.removedCount > 0 || res.hasError;
     const resIsOpen = resHasDiff || opts.openIfClean;
@@ -148,7 +148,7 @@
         <summary class="resource-header">
           <span class="resource-title">${escapeHtml(res.title)}</span>
           <span class="resource-stats" style="display:inline-flex;align-items:center;gap:8px;">
-            ${cmOrderBtn}
+            ${keyOrderBtn}
             ${res.addedCount > 0 ? `<span class="stat-add">+${res.addedCount}</span>` : ''}
             ${res.removedCount > 0 ? `<span class="stat-del">-${res.removedCount}</span>` : ''}
             ${res.addedCount === 0 && res.removedCount === 0 && !res.hasError ? `<span class="stat-clean">0 diff</span>` : ''}
