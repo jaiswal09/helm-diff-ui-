@@ -504,6 +504,14 @@
 
     // Render banner
     const tagHtml = state.tag ? `<span class="tag-pill">Tag: ${escapeHtml(state.tag)}</span>` : '';
+    const expandControlsHtml = `
+      <div class="expand-controls">
+        <button type="button" class="btn btn-outline" id="expandAllBtn">Expand All MS</button>
+        <button type="button" class="btn btn-outline" id="collapseAllBtn">Collapse All MS</button>
+        <button type="button" class="btn btn-outline" id="expandSubFilesBtn">Expand Sub-Files</button>
+        <button type="button" class="btn btn-outline" id="collapseSubFilesBtn">Collapse Sub-Files</button>
+      </div>`;
+
     if (state.mode === 'helm-vs-cluster' || state.mode === 'kubectl-diff') {
       const isKubectl = state.mode === 'kubectl-diff';
       const reportObj = isKubectl ? state.kubectlReport : state.clusterReport;
@@ -525,10 +533,7 @@
             ${isKubectl && state.kindFilter !== 'ALL' ? `<span><strong>Kind:</strong> ${escapeHtml(state.kindFilter)}</span>` : ''}
           </div>
         </div>
-        <div class="expand-controls">
-          <button type="button" class="btn btn-outline" id="expandAllBtn">Expand All</button>
-          <button type="button" class="btn btn-outline" id="collapseAllBtn">Collapse All</button>
-        </div>`;
+        ${expandControlsHtml}`;
     } else {
       const pair = getActiveEnvPair(state.mode);
       const isKubeEnv = state.mode === 'kubectl-env-vs-env' || (pair.env1 && pair.env1.source === 'kubectl') || (pair.env2 && pair.env2.source === 'kubectl');
@@ -547,10 +552,7 @@
             ${state.kindFilter !== 'ALL' ? `<span><strong>Kind:</strong> ${escapeHtml(state.kindFilter)}</span>` : ''}
           </div>
         </div>
-        <div class="expand-controls">
-          <button type="button" class="btn btn-outline" id="expandAllBtn">Expand All</button>
-          <button type="button" class="btn btn-outline" id="collapseAllBtn">Collapse All</button>
-        </div>`;
+        ${expandControlsHtml}`;
     }
 
     document.getElementById('expandAllBtn').addEventListener('click', () => {
@@ -558,6 +560,12 @@
     });
     document.getElementById('collapseAllBtn').addEventListener('click', () => {
       document.querySelectorAll('.ms-card').forEach((el) => { el.open = false; });
+    });
+    document.getElementById('expandSubFilesBtn').addEventListener('click', () => {
+      document.querySelectorAll('.resource-card').forEach((el) => { el.open = true; });
+    });
+    document.getElementById('collapseSubFilesBtn').addEventListener('click', () => {
+      document.querySelectorAll('.resource-card').forEach((el) => { el.open = false; });
     });
 
     // Render KPIs for visibleItems

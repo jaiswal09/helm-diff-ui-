@@ -140,9 +140,12 @@
       ? `<button type="button" class="ms-quote-btn ${res.ignoreKeyOrder ? 'active' : ''}" data-cm-order-key="${escapeHtml(res.resourceKey)}" title="Ignore key/section position differences inside this ConfigMap">${res.ignoreKeyOrder ? 'Key Order Ignored' : 'Ignore Key Order'}</button>`
       : (res.isConfigMap && res.ignoreKeyOrder ? '<span class="excluded-note">Key Order Ignored</span>' : '');
 
+    const resHasDiff = res.addedCount > 0 || res.removedCount > 0 || res.hasError;
+    const resIsOpen = resHasDiff || opts.openIfClean;
+
     return `
-      <div class="resource-card">
-        <div class="resource-header">
+      <details class="resource-card" ${resIsOpen ? 'open' : ''}>
+        <summary class="resource-header">
           <span class="resource-title">${escapeHtml(res.title)}</span>
           <span class="resource-stats" style="display:inline-flex;align-items:center;gap:8px;">
             ${cmOrderBtn}
@@ -150,10 +153,10 @@
             ${res.removedCount > 0 ? `<span class="stat-del">-${res.removedCount}</span>` : ''}
             ${res.addedCount === 0 && res.removedCount === 0 && !res.hasError ? `<span class="stat-clean">0 diff</span>` : ''}
           </span>
-        </div>
+        </summary>
         ${resNotes}
         <div class="diff-body">${bodyHtml}</div>
-      </div>`;
+      </details>`;
   }
 
   /**
@@ -456,15 +459,27 @@
       overflow: hidden;
     }
     .resource-header {
+      list-style: none;
+      cursor: pointer;
+      user-select: none;
       background: var(--surface-2);
       padding: 8px 12px;
-      border-bottom: 1px solid var(--border);
       display: flex;
       justify-content: space-between;
       align-items: center;
       font-size: 13px;
       font-weight: 600;
     }
+    .resource-header::-webkit-details-marker { display: none; }
+    .resource-title::before {
+      content: '▸';
+      display: inline-block;
+      margin-right: 7px;
+      color: var(--muted);
+      transition: transform 0.15s ease;
+    }
+    .resource-card[open] > .resource-header { border-bottom: 1px solid var(--border); }
+    .resource-card[open] > .resource-header .resource-title::before { transform: rotate(90deg); }
     .diff-body {
       font-family: var(--mono);
       font-size: 12.5px;
@@ -580,6 +595,8 @@
       </select>
       <button type="button" onclick="setAllOpen(true)">Expand All</button>
       <button type="button" onclick="setAllOpen(false)">Collapse All</button>
+      <button type="button" onclick="setAllSubFilesOpen(true)">Expand Sub-Files</button>
+      <button type="button" onclick="setAllSubFilesOpen(false)">Collapse Sub-Files</button>
     </div>
 
     <div id="cards">
@@ -601,6 +618,11 @@
     }
     function setAllOpen(open) {
       document.querySelectorAll('.ms-card').forEach(function (card) {
+        card.open = open;
+      });
+    }
+    function setAllSubFilesOpen(open) {
+      document.querySelectorAll('.resource-card').forEach(function (card) {
         card.open = open;
       });
     }
