@@ -515,6 +515,80 @@ spec:
   assert.ok(sbsResizedHtml.includes('--sbs-left-pct: 65%'));
   assert.ok(sbsResizedHtml.includes('class="sbs-resizer"'));
 
+  // 11. ConfigMap key-order canonicalizer & cross-position suppression (mirrors acc-mgmt-config screenshot)
+  const cmFallbackReport = `# Kubectl Drift Report
+
+- Environment: prod-eastus2
+
+## account-management
+
+- Helm release: \`acc-mgmt\`
+
+### Resource: ConfigMap / acc-mgmt-config
+
+- Kind: \`ConfigMap\`
+- Name: \`acc-mgmt-config\`
+- Status: \`fallback-diff\`
+
+#### Live Cluster YAML
+\`\`\`yaml
+apiVersion: v1
+data:
+  _JAVA_OPTIONS: -Dspring.liquibase.enabled=true -Dhttps.proxyHost=10.3.2.4
+    -Dhttp.proxyHost=10.3.2.4
+  APM_SERVER_URL: ""
+  JHIPSTER_CORS_ALLOW_CREDENTIALS: "false"
+  JHIPSTER_CORS_ALLOWED_HEADERS: '*'
+kind: ConfigMap
+metadata:
+  name: acc-mgmt-config
+  namespace: acm
+\`\`\`
+
+#### Helm Repo YAML
+\`\`\`yaml
+# Source: account-management/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: acm
+  name: acc-mgmt-config
+data:
+  APM_SERVER_URL: ""
+  JHIPSTER_CORS_ALLOWED_HEADERS: "*"
+  JHIPSTER_CORS_ALLOW_CREDENTIALS: "false"
+  _JAVA_OPTIONS: "-Dspring.liquibase.enabled=true -Dhttps.proxyHost=10.3.2.4 -Dhttp.proxyHost=10.3.2.4"
+\`\`\`
+`;
+
+  const cmParsed = Engine.parseKubectlDiffReport(cmFallbackReport);
+  const cmRawEval = Engine.evaluateKubectlMs(cmParsed.microservices[0], [], {
+    direction: 'cluster-to-repo',
+    ignoreConfigMapOrder: false,
+    ignoreQuotes: false
+  });
+  assert.equal(cmRawEval.status, 'changed');
+  assert.equal(cmRawEval.resources[0].isConfigMap, true);
+
+  const cmCleanEval = Engine.evaluateKubectlMs(cmParsed.microservices[0], [], {
+    direction: 'cluster-to-repo',
+    ignoreConfigMapOrder: true,
+    ignoreQuotes: true
+  });
+  assert.equal(cmCleanEval.status, 'clean');
+  assert.equal(cmCleanEval.addedCount, 0);
+  assert.equal(cmCleanEval.removedCount, 0);
+
+  // Pre-diffed moved entries in ConfigMap
+  const movedLines = [
+    { type: 'removed', text: '-   KEY_A: "1"' },
+    { type: 'context', text: '    KEY_B: "2"' },
+    { type: 'added', text: "+   KEY_A: '1'" }
+  ];
+  const movedRes = Engine.suppressReorderedDiffEntries(movedLines, { ignoreQuotes: true });
+  assert.equal(movedRes.reorderedCount, 1);
+  assert.equal(movedRes.lines.filter((l) => l.type === 'added' || l.type === 'removed').length, 0);
+
   console.log('Unit tests passed!');
 }
 

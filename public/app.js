@@ -25,6 +25,8 @@
     compact: true,
     viewLayout: 'unified',
     sbsLeftPct: 50,
+    ignoreConfigMapOrder: false,
+    ignoreConfigMapOrderByRes: Object.create(null),
     ignoreQuotesByMs: Object.create(null),
     lastEvaluatedItems: []
   };
@@ -77,6 +79,7 @@
   const sbsSplitLabel = document.getElementById('sbsSplitLabel');
   const sbsResetBtn = document.getElementById('sbsResetBtn');
   const blockAwareToggle = document.getElementById('blockAwareToggle');
+  const ignoreCmOrderToggle = document.getElementById('ignoreCmOrderToggle');
   const compactViewToggle = document.getElementById('compactViewToggle');
   const themeToggleBtn = document.getElementById('themeToggleBtn');
   const downloadHtmlBtn = document.getElementById('downloadHtmlBtn');
@@ -346,7 +349,13 @@
 
   function getEvaluatedAllItems() {
     const compiled = Engine.compileExclusionPatterns(state.exclusions);
-    const baseOpts = { blockAware: state.blockAware, compact: state.compact, contextLines: 3 };
+    const baseOpts = {
+      blockAware: state.blockAware,
+      compact: state.compact,
+      contextLines: 3,
+      ignoreConfigMapOrder: state.ignoreConfigMapOrder,
+      ignoreConfigMapOrderMap: state.ignoreConfigMapOrderByRes
+    };
 
     if (state.mode === 'helm-vs-cluster') {
       if (!state.clusterReport) return [];
@@ -605,7 +614,8 @@
         const resourcesHtml = (ms.resources || [])
           .map((res) => Exporter.renderResourceCardHtml(res, {
             viewLayout: state.viewLayout,
-            sideLabels
+            sideLabels,
+            showInteractiveControls: true
           }))
           .join('');
 
@@ -958,15 +968,42 @@
     }
   });
 
-  // Per-Microservice "Ignore Quotes" button handler
+  // Per-Microservice "Ignore Quotes" & Per-ConfigMap "Ignore Key Order" button handlers
   diffContainer.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-quote-ms]');
-    if (!btn) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const msName = btn.getAttribute('data-quote-ms');
-    if (!msName) return;
-    state.ignoreQuotesByMs[msName] = !state.ignoreQuotesByMs[msName];
+    const quoteBtn = e.target.closest('button[data-quote-ms]');
+    if (quoteBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const msName = quoteBtn.getAttribute('data-quote-ms');
+      if (!msName) return;
+      state.ignoreQuotesByMs[msName] = !state.ignoreQuotesByMs[msName];
+      refreshMsDropdown();
+      render();
+      return;
+    }
+
+    const cmOrderBtn = e.target.closest('button[data-cm-order-key]');
+    if (cmOrderBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const rKey = cmOrderBtn.getAttribute('data-cm-order-key');
+      if (!rKey) return;
+      const currentlyActive = state.ignoreConfigMapOrder || Boolean(state.ignoreConfigMapOrderByRes[rKey]);
+      if (state.ignoreConfigMapOrder && currentlyActive) {
+        // If global was on, turn global off and keep other ConfigMaps off, or toggle this one off
+        state.ignoreConfigMapOrder = false;
+        ignoreCmOrderToggle.checked = false;
+        state.ignoreConfigMapOrderByRes[rKey] = false;
+      } else {
+        state.ignoreConfigMapOrderByRes[rKey] = !state.ignoreConfigMapOrderByRes[rKey];
+      }
+      refreshMsDropdown();
+      render();
+    }
+  });
+
+  ignoreCmOrderToggle.addEventListener('change', (e) => {
+    state.ignoreConfigMapOrder = e.target.checked;
     refreshMsDropdown();
     render();
   });

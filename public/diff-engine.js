@@ -245,6 +245,187 @@
   /**
    * Suppresses contiguous removed+added pairs whose only difference is YAML quoting ("" vs '' vs unquoted).
    */
+  function suppressReorderedDiffEntries(classifiedLines, options) {
+    const opts = Object.assign({ ignoreQuotes: false }, options || {});
+    const list = Array.isArray(classifiedLines) ? classifiedLines : [];
+    const removedIndices = [];
+    const addedIndices = [];
+
+    const norm = (text) => {
+      if (opts.ignoreQuotes) return normalizeYamlLineForQuoteCompare(text);
+      return /^[+\- ]/.test(text) ? text.slice(1) : text;
+    };
+
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].type === 'removed') removedIndices.push(i);
+      else if (list[i].type === 'added') addedIndices.push(i);
+    }
+
+    if (removedIndices.length === 0 || addedIndices.length === 0) {
+      return { lines: list.slice(), reorderedCount: 0 };
+    }
+
+    const addedUsed = new Set();
+    const removedMatched = new Set();
+    const addedConvertedToContext = new Set();
+
+    for (const rIdx of removedIndices) {
+      const rKey = norm(list[rIdx].text).trim();
+      if (!rKey) continue;
+      for (const aIdx of addedIndices) {
+        if (addedUsed.has(aIdx)) continue;
+        if (rKey === norm(list[aIdx].text).trim()) {
+          addedUsed.add(aIdx);
+          removedMatched.add(rIdx);
+          addedConvertedToContext.add(aIdx);
+          break;
+        }
+      }
+    }
+
+    if (removedMatched.size === 0) {
+      return { lines: list.slice(), reorderedCount: 0 };
+    }
+
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      if (removedMatched.has(i)) continue;
+      if (addedConvertedToContext.has(i)) {
+        out.push({ type: 'context', text: ' ' + list[i].text.slice(1) });
+      } else {
+        out.push(list[i]);
+      }
+    }
+
+    return { lines: out, reorderedCount: removedMatched.size };
+  }
+
+  function compareAscii(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+
+  function sortSimpleYamlMapBlock(lines, baseIndent) {
+    const entries = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) {
+        i++;
+        continue;
+      }
+      const match = line.match(/^(\s*)([^:#\s][^:#]*?):(.*)$/);
+      const indent = match ? match[1].length : baseIndent;
+      if (match && indent === baseIndent) {
+        const key = match[2].trim();
+        const rest = match[3];
+        const entryLines = [line];
+        i++;
+        // Check if value is a literal/folded block scalar (| or >) vs plain multi-line wrapped scalar
+        const isBlockScalar = /^\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(rest);
+        const childLines = [];
+        while (i < lines.length) {
+          const next = lines[i];
+          const nextTrimmed = next.trim();
+          const nextIndentMatch = next.match(/^(\s*)/);
+          const nextIndent = nextIndentMatch ? nextIndentMatch[1].length : 0;
+          if (nextTrimmed && nextIndent <= baseIndent) break;
+          if (!nextTrimmed && !isBlockScalar) { i++; continue; }
+          childLines.push(next);
+          i++;
+        }
+        if (childLines.length > 0 && !isBlockScalar && !/^\s*$/.test(rest)) {
+          // Fold wrapped plain scalar continuation lines onto the same line with a single space
+          const joined = line.replace(/\s+$/, '') + ' ' + childLines.map((c) => c.trim()).join(' ');
+          entries.push({ key, lines: [joined] });
+        } else if (childLines.length > 0 && /^\s*$/.test(rest) && !isBlockScalar) {
+          // Nested map (e.g. metadata.labels or metadata.annotations)
+          const subIndentMatch = childLines.find((c) => c.trim()).match(/^(\s*)/);
+          const subIndent = subIndentMatch ? subIndentMatch[1].length : baseIndent + 2;
+          const sortedSub = sortSimpleYamlMapBlock(childLines, subIndent);
+          entries.push({ key, lines: [line, ...sortedSub] });
+        } else {
+          entries.push({ key, lines: entryLines.concat(childLines) });
+        }
+      } else {
+        entries.push({ key: trimmed, lines: [line] });
+        i++;
+      }
+    }
+
+    entries.sort((a, b) => compareAscii(a.key, b.key));
+    const out = [];
+    for (const e of entries) {
+      out.push(...e.lines);
+    }
+    return out;
+  }
+
+  /**
+   * Canonicalizes a ConfigMap YAML document by stripping `# Source:` comments,
+   * ordering top-level sections, sorting `metadata` and `data`/`binaryData` keys,
+   * and folding multi-line wrapped plain scalar values.
+   */
+  function canonicalizeConfigMapLines(rawLines) {
+    const lines = (rawLines || []).filter((l) => !l.trimStart().startsWith('# Source:'));
+    const sections = new Map();
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const topMatch = line.match(/^([^\s:#][^:]*?):(.*)$/);
+      if (!topMatch) {
+        i++;
+        continue;
+      }
+      const key = topMatch[1].trim();
+      const blockLines = [line];
+      i++;
+      while (i < lines.length) {
+        const next = lines[i];
+        if (next.trim() && !/^\s/.test(next)) break;
+        if (next.trim()) blockLines.push(next);
+        i++;
+      }
+
+      if ((key === 'data' || key === 'binaryData' || key === 'metadata') && blockLines.length > 1) {
+        const childLines = blockLines.slice(1);
+        const firstNonEmpty = childLines.find((c) => c.trim());
+        const childIndent = firstNonEmpty ? firstNonEmpty.match(/^(\s*)/)[1].length : 2;
+        const sortedChildren = sortSimpleYamlMapBlock(childLines, childIndent);
+        sections.set(key, [blockLines[0], ...sortedChildren]);
+      } else {
+        sections.set(key, blockLines);
+      }
+    }
+
+    const preferredOrder = ['apiVersion', 'kind', 'metadata', 'immutable', 'data', 'binaryData'];
+    const orderedKeys = [];
+    for (const k of preferredOrder) {
+      if (sections.has(k)) orderedKeys.push(k);
+    }
+    const remaining = Array.from(sections.keys()).filter((k) => !preferredOrder.includes(k)).sort(compareAscii);
+    orderedKeys.push(...remaining);
+
+    const out = [];
+    for (const k of orderedKeys) {
+      out.push(...sections.get(k));
+    }
+    return out;
+  }
+
+  function isConfigMapResource(kind, title) {
+    if (kind && String(kind).toLowerCase() === 'configmap') return true;
+    if (title && /\bConfigMap\b/i.test(title)) return true;
+    return false;
+  }
+
+  function shouldIgnoreConfigMapOrder(opts, resourceKey, isCm) {
+    if (!isCm) return false;
+    if (opts.ignoreConfigMapOrder === true) return true;
+    if (opts.ignoreConfigMapOrderMap && resourceKey && opts.ignoreConfigMapOrderMap[resourceKey]) return true;
+    return false;
+  }
   function suppressQuoteOnlyDiffs(classifiedLines) {
     const list = Array.isArray(classifiedLines) ? classifiedLines : [];
     const out = [];
@@ -599,6 +780,10 @@
     const evaluatedResources = [];
 
     for (const res of ms.resources) {
+      const isCm = isConfigMapResource('', res.title);
+      const resourceKey = `${ms.name}::${isCm ? 'ConfigMap' : 'Resource'}::${res.title}`;
+      const ignoreOrder = shouldIgnoreConfigMapOrder(opts, resourceKey, isCm);
+
       const filtered = filterLinesWithExclusions(res.lines, compiledPatterns, {
         blockAware: opts.blockAware,
         isDiffFormat: true
@@ -606,6 +791,10 @@
       excludedCount += filtered.excludedCount;
 
       let workingLines = filtered.lines;
+      if (ignoreOrder) {
+        const ordRes = suppressReorderedDiffEntries(workingLines, { ignoreQuotes: opts.ignoreQuotes });
+        workingLines = ordRes.lines;
+      }
       if (opts.ignoreQuotes) {
         const qRes = suppressQuoteOnlyDiffs(workingLines);
         workingLines = qRes.lines;
@@ -627,6 +816,10 @@
 
       evaluatedResources.push({
         title: res.title,
+        kind: isCm ? 'ConfigMap' : '',
+        resourceKey,
+        isConfigMap: isCm,
+        ignoreKeyOrder: ignoreOrder,
         addedCount: resAdded,
         removedCount: resRemoved,
         hasError: resError,
@@ -995,11 +1188,18 @@
           continue;
         }
 
+        const isCm = isConfigMapResource(docKind, rKey);
+        const resourceKey = `${msName}::${docKind}::${rKey}`;
+        const ignoreOrder = shouldIgnoreConfigMapOrder(opts, resourceKey, isCm);
+
+        const raw1 = d1 ? (ignoreOrder ? canonicalizeConfigMapLines(d1.lines) : d1.lines) : [];
+        const raw2 = d2 ? (ignoreOrder ? canonicalizeConfigMapLines(d2.lines) : d2.lines) : [];
+
         const filt1 = d1
-          ? filterLinesWithExclusions(d1.lines, compiledPatterns, { blockAware: opts.blockAware, isDiffFormat: false })
+          ? filterLinesWithExclusions(raw1, compiledPatterns, { blockAware: opts.blockAware, isDiffFormat: false })
           : { lines: [], excludedCount: 0 };
         const filt2 = d2
-          ? filterLinesWithExclusions(d2.lines, compiledPatterns, { blockAware: opts.blockAware, isDiffFormat: false })
+          ? filterLinesWithExclusions(raw2, compiledPatterns, { blockAware: opts.blockAware, isDiffFormat: false })
           : { lines: [], excludedCount: 0 };
 
         excludedCount += filt1.excludedCount + filt2.excludedCount;
@@ -1030,6 +1230,9 @@
         evaluatedResources.push({
           title: `${rKey} (${titleSuffix})`,
           kind: docKind,
+          resourceKey,
+          isConfigMap: isCm,
+          ignoreKeyOrder: ignoreOrder,
           addedCount: resAdded,
           removedCount: resRemoved,
           hasError: false,
@@ -1369,6 +1572,10 @@
       let resError = (res.errorNotes && res.errorNotes.length > 0);
       if (resError) hasError = true;
 
+      const isCm = isConfigMapResource(res.kind, res.title);
+      const resourceKey = `${ms.name}::${res.kind}::${res.name || res.title}`;
+      const ignoreOrder = shouldIgnoreConfigMapOrder(opts, resourceKey, isCm);
+
       if (res.status === 'changed') {
         const classified = res.diffLines
           .map(classifyKubectlDiffLine)
@@ -1381,9 +1588,17 @@
         excludedCount += filtered.excludedCount;
 
         rawLines = clusterToRepo ? flipDiffDirection(filtered.lines) : filtered.lines;
+        if (ignoreOrder) {
+          rawLines = suppressReorderedDiffEntries(rawLines, { ignoreQuotes: opts.ignoreQuotes }).lines;
+        }
       } else if (res.status === 'fallback-diff') {
-        const liveRaw = (res.liveYaml || '').split('\n').filter((l) => l !== '');
-        const repoRaw = (res.repoYaml || '').split('\n').filter((l) => l !== '');
+        let liveRaw = (res.liveYaml || '').split('\n').filter((l) => l !== '');
+        let repoRaw = (res.repoYaml || '').split('\n').filter((l) => l !== '');
+
+        if (ignoreOrder) {
+          liveRaw = canonicalizeConfigMapLines(liveRaw);
+          repoRaw = canonicalizeConfigMapLines(repoRaw);
+        }
 
         const filtLive = filterLinesWithExclusions(liveRaw, compiledPatterns, {
           blockAware: opts.blockAware,
@@ -1458,6 +1673,9 @@
       evaluatedResources.push({
         title: `${res.kind} / ${res.name} (${statusTag})`,
         kind: res.kind,
+        resourceKey,
+        isConfigMap: isCm,
+        ignoreKeyOrder: ignoreOrder,
         resourceStatus: res.status,
         addedCount: resAdded,
         removedCount: resRemoved,
@@ -1568,6 +1786,8 @@
     filterLinesWithExclusions,
     normalizeYamlLineForQuoteCompare,
     suppressQuoteOnlyDiffs,
+    suppressReorderedDiffEntries,
+    canonicalizeConfigMapLines,
     buildCompactHunks,
     buildSideBySideRows,
     parseHelmDiffReport,
