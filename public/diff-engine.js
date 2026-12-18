@@ -89,14 +89,30 @@
     return compiled;
   }
 
-  function lineMatchesPattern(textWithoutDiffPrefix, pattern) {
+  function lineMatchesPattern(textWithoutDiffPrefix, pattern, yamlPath) {
     if (pattern.type === 'regex') {
-      return pattern.regex.test(textWithoutDiffPrefix);
+      return pattern.regex.test(textWithoutDiffPrefix) || (yamlPath && pattern.regex.test(yamlPath));
     }
-    return (
+    if (
       textWithoutDiffPrefix.toLowerCase().includes(pattern.lower) ||
       pattern.keyRegex.test(textWithoutDiffPrefix)
-    );
+    ) {
+      return true;
+    }
+    if (yamlPath) {
+      const pathLower = yamlPath.toLowerCase();
+      if (pathLower === pattern.lower || pathLower.endsWith('.' + pattern.lower)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function extractYamlKeyFromBody(trimmedBody) {
+    if (!trimmedBody || trimmedBody.startsWith('#')) return '';
+    const match = trimmedBody.match(/^(?:-\s+)?([^:#\s][^:#]*?)\s*:(?:\s|$)/);
+    if (!match) return '';
+    return match[1].trim().replace(/^["']|["']$/g, '');
   }
 
   function getAlignedBodyAndIndent(lineText, isDiffFormat) {
@@ -118,8 +134,12 @@
     return /^(?:-\s+)?[^:#]+:\s*(?:[|>][+-]?\d*)?(?:\s+#.*)?$/.test(trimmed);
   }
 
+  function isYamlListItem(bodyText) {
+    return /^\s*-\s+/.test(bodyText);
+  }
+
   /**
-   * Filters lines according to exclusion patterns with optional YAML block-aware child skipping.
+   * Filters lines according to exclusion patterns with YAML block-path & child skipping.
    */
   function filterLinesWithExclusions(lines, compiledPatterns, options) {
     const opts = Object.assign({ blockAware: true, isDiffFormat: true }, options || {});
@@ -130,6 +150,7 @@
     const result = [];
     let excludedCount = 0;
     let skipUntilIndent = null;
+    const yamlStack = [];
 
     for (let i = 0; i < lines.length; i++) {
       const item = lines[i];
@@ -138,12 +159,29 @@
 
       if (type === 'resource-header' || type === 'error' || type === 'hunk') {
         skipUntilIndent = null;
+        yamlStack.length = 0;
         result.push(item);
         continue;
       }
 
       const { indent, body } = getAlignedBodyAndIndent(text, opts.isDiffFormat);
       const trimmedBody = body.trim();
+
+      const yamlKey = extractYamlKeyFromBody(trimmedBody);
+      let currentPath = '';
+      if (yamlKey) {
+        while (yamlStack.length > 0 && yamlStack[yamlStack.length - 1].indent >= indent) {
+          yamlStack.pop();
+        }
+        const parentPath = yamlStack.length > 0 ? yamlStack[yamlStack.length - 1].path : '';
+        currentPath = parentPath ? `${parentPath}.${yamlKey}` : yamlKey;
+        yamlStack.push({ indent, key: yamlKey, path: currentPath });
+      } else if (trimmedBody && yamlStack.length > 0) {
+        while (yamlStack.length > 0 && yamlStack[yamlStack.length - 1].indent >= indent) {
+          yamlStack.pop();
+        }
+        currentPath = yamlStack.length > 0 ? yamlStack[yamlStack.length - 1].path : '';
+      }
 
       if (skipUntilIndent !== null) {
         if (!trimmedBody || indent > skipUntilIndent) {
@@ -153,10 +191,10 @@
         skipUntilIndent = null;
       }
 
-      const matched = compiledPatterns.some((pat) => lineMatchesPattern(body, pat));
+      const matched = compiledPatterns.some((pat) => lineMatchesPattern(body, pat, currentPath));
       if (matched) {
         excludedCount++;
-        if (opts.blockAware && isYamlBlockParent(body)) {
+        if (opts.blockAware && (isYamlBlockParent(body) || isYamlListItem(body))) {
           skipUntilIndent = indent;
         }
         continue;
@@ -166,6 +204,108 @@
     }
 
     return { lines: result, excludedCount };
+  }
+
+  function unquoteYamlToken(token) {
+    const t = String(token == null ? '' : token).trim();
+    if (t.length >= 2 && t[0] === '"' && t[t.length - 1] === '"') {
+      return t.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    }
+    if (t.length >= 2 && t[0] === "'" && t[t.length - 1] === "'") {
+      return t.slice(1, -1).replace(/''/g, "'");
+    }
+    return t;
+  }
+
+  /**
+   * Normalizes a YAML line so differences solely caused by single/double/unquoted
+   * scalar strings on matching key/value pairs evaluate as equal.
+   */
+  function normalizeYamlLineForQuoteCompare(rawLineText) {
+    let body = String(rawLineText || '');
+    if (/^[+\- ]/.test(body)) {
+      body = body.slice(1);
+    }
+    const prefixMatch = body.match(/^(\s*(?:-\s+)?)(.*)$/);
+    const prefix = prefixMatch ? prefixMatch[1] : '';
+    const rest = (prefixMatch ? prefixMatch[2] : body).trim();
+    if (!rest) return prefix;
+
+    const kvMatch = rest.match(/^([^:#\n][^:\n]*?):(?:\s+(.*)|\s*)$/);
+    if (kvMatch) {
+      const normKey = unquoteYamlToken(kvMatch[1]);
+      const rawVal = kvMatch[2] !== undefined ? kvMatch[2] : '';
+      const normVal = unquoteYamlToken(rawVal);
+      return `${prefix}${normKey}:${normVal !== '' ? ' ' + normVal : ''}`;
+    }
+
+    return `${prefix}${unquoteYamlToken(rest)}`;
+  }
+
+  /**
+   * Suppresses contiguous removed+added pairs whose only difference is YAML quoting ("" vs '' vs unquoted).
+   */
+  function suppressQuoteOnlyDiffs(classifiedLines) {
+    const list = Array.isArray(classifiedLines) ? classifiedLines : [];
+    const out = [];
+    let suppressedCount = 0;
+    let i = 0;
+
+    while (i < list.length) {
+      if (list[i].type !== 'removed') {
+        out.push(list[i]);
+        i++;
+        continue;
+      }
+
+      const removedRun = [];
+      while (i < list.length && list[i].type === 'removed') {
+        removedRun.push(list[i]);
+        i++;
+      }
+      const addedRun = [];
+      while (i < list.length && list[i].type === 'added') {
+        addedRun.push(list[i]);
+        i++;
+      }
+
+      if (addedRun.length === 0) {
+        out.push(...removedRun);
+        continue;
+      }
+
+      const addedMatched = new Array(addedRun.length).fill(false);
+      const removedMatchedTo = new Array(removedRun.length).fill(-1);
+
+      for (let r = 0; r < removedRun.length; r++) {
+        const rNorm = normalizeYamlLineForQuoteCompare(removedRun[r].text);
+        for (let a = 0; a < addedRun.length; a++) {
+          if (addedMatched[a]) continue;
+          if (rNorm === normalizeYamlLineForQuoteCompare(addedRun[a].text)) {
+            addedMatched[a] = true;
+            removedMatchedTo[r] = a;
+            break;
+          }
+        }
+      }
+
+      for (let r = 0; r < removedRun.length; r++) {
+        if (removedMatchedTo[r] !== -1) {
+          const matchedAdded = addedRun[removedMatchedTo[r]];
+          suppressedCount++;
+          out.push({ type: 'context', text: ' ' + matchedAdded.text.slice(1) });
+        } else {
+          out.push(removedRun[r]);
+        }
+      }
+      for (let a = 0; a < addedRun.length; a++) {
+        if (!addedMatched[a]) {
+          out.push(addedRun[a]);
+        }
+      }
+    }
+
+    return { lines: out, suppressedCount };
   }
 
   /**
@@ -431,7 +571,7 @@
    * Evaluates a Helm-vs-Cluster MS section with exclusion patterns and view options.
    */
   function evaluateClusterMs(ms, compiledPatterns, options) {
-    const opts = Object.assign({ blockAware: true, compact: false, contextLines: 3 }, options || {});
+    const opts = Object.assign({ blockAware: true, compact: false, contextLines: 3, ignoreQuotes: false }, options || {});
     if (ms.status === 'skipped') {
       return {
         name: ms.name,
@@ -443,6 +583,8 @@
         addedCount: 0,
         removedCount: 0,
         excludedCount: 0,
+        quoteIgnoredCount: 0,
+        ignoreQuotes: Boolean(opts.ignoreQuotes),
         errorNotes: ms.errorNotes,
         infoNotes: ms.infoNotes,
         resources: []
@@ -452,6 +594,7 @@
     let addedCount = 0;
     let removedCount = 0;
     let excludedCount = 0;
+    let quoteIgnoredCount = 0;
     let hasError = ms.errorNotes.length > 0;
     const evaluatedResources = [];
 
@@ -462,18 +605,25 @@
       });
       excludedCount += filtered.excludedCount;
 
+      let workingLines = filtered.lines;
+      if (opts.ignoreQuotes) {
+        const qRes = suppressQuoteOnlyDiffs(workingLines);
+        workingLines = qRes.lines;
+        quoteIgnoredCount += qRes.suppressedCount;
+      }
+
       let resAdded = 0;
       let resRemoved = 0;
       let resError = false;
-      for (const l of filtered.lines) {
+      for (const l of workingLines) {
         if (l.type === 'added') { resAdded++; addedCount++; }
         else if (l.type === 'removed') { resRemoved++; removedCount++; }
         else if (l.type === 'error') { resError = true; hasError = true; }
       }
 
       const displayLines = opts.compact
-        ? buildCompactHunks(filtered.lines, opts.contextLines)
-        : filtered.lines;
+        ? buildCompactHunks(workingLines, opts.contextLines)
+        : workingLines;
 
       evaluatedResources.push({
         title: res.title,
@@ -481,7 +631,7 @@
         removedCount: resRemoved,
         hasError: resError,
         lines: displayLines,
-        totalLines: filtered.lines.length
+        totalLines: workingLines.length
       });
     }
 
@@ -499,6 +649,8 @@
       addedCount,
       removedCount,
       excludedCount,
+      quoteIgnoredCount,
+      ignoreQuotes: Boolean(opts.ignoreQuotes),
       errorNotes: ms.errorNotes,
       infoNotes: ms.infoNotes,
       resources: evaluatedResources
@@ -790,6 +942,13 @@
     return out;
   }
 
+  function shouldIgnoreQuotesForMs(opts, msName) {
+    if (opts.ignoreQuotes === true) return true;
+    if (typeof opts.isIgnoreQuotesForMs === 'function') return Boolean(opts.isIgnoreQuotesForMs(msName));
+    if (opts.ignoreQuotesMap && opts.ignoreQuotesMap[msName]) return true;
+    return false;
+  }
+
   /**
    * Compares Env 1 and Env 2 snapshots across all microservices with exclusion filters.
    */
@@ -805,6 +964,7 @@
     const microservices = allNames.map((msName) => {
       const m1 = env1 && env1.microservices ? env1.microservices[msName] : null;
       const m2 = env2 && env2.microservices ? env2.microservices[msName] : null;
+      const msIgnoreQuotes = shouldIgnoreQuotesForMs(opts, msName);
 
       const errorNotes = [];
       if (m1 && m1.error) errorNotes.push(`[${env1.name}] ${m1.error}`);
@@ -823,6 +983,7 @@
       let addedCount = 0;
       let removedCount = 0;
       let excludedCount = 0;
+      let quoteIgnoredCount = 0;
       const evaluatedResources = [];
 
       for (const rKey of resourceKeys) {
@@ -843,7 +1004,13 @@
 
         excludedCount += filt1.excludedCount + filt2.excludedCount;
 
-        const diffed = diffLines(filt1.lines, filt2.lines);
+        let diffed = diffLines(filt1.lines, filt2.lines);
+        if (msIgnoreQuotes) {
+          const qRes = suppressQuoteOnlyDiffs(diffed);
+          diffed = qRes.lines;
+          quoteIgnoredCount += qRes.suppressedCount;
+        }
+
         let resAdded = 0;
         let resRemoved = 0;
         for (const l of diffed) {
@@ -887,6 +1054,8 @@
         addedCount,
         removedCount,
         excludedCount,
+        quoteIgnoredCount,
+        ignoreQuotes: msIgnoreQuotes,
         errorNotes,
         infoNotes: [],
         resources: evaluatedResources
@@ -1160,7 +1329,8 @@
       compact: true,
       contextLines: 3,
       direction: 'repo-to-cluster',
-      kindFilter: 'ALL'
+      kindFilter: 'ALL',
+      ignoreQuotes: false
     }, options || {});
 
     if (ms.status === 'skipped') {
@@ -1172,6 +1342,8 @@
         addedCount: 0,
         removedCount: 0,
         excludedCount: 0,
+        quoteIgnoredCount: 0,
+        ignoreQuotes: Boolean(opts.ignoreQuotes),
         errorNotes: ms.errorNotes || [],
         infoNotes: ms.infoNotes || [],
         resources: []
@@ -1181,6 +1353,7 @@
     let addedCount = 0;
     let removedCount = 0;
     let excludedCount = 0;
+    let quoteIgnoredCount = 0;
     let hasError = (ms.errorNotes && ms.errorNotes.length > 0);
     const evaluatedResources = [];
     const clusterToRepo = opts.direction === 'cluster-to-repo';
@@ -1253,6 +1426,12 @@
         rawLines = (res.errorNotes || []).map((e) => ({ type: 'error', text: e }));
       }
 
+      if (opts.ignoreQuotes && (res.status === 'changed' || res.status === 'fallback-diff')) {
+        const qRes = suppressQuoteOnlyDiffs(rawLines);
+        rawLines = qRes.lines;
+        quoteIgnoredCount += qRes.suppressedCount;
+      }
+
       for (const l of rawLines) {
         if (l.type === 'added') { resAdded++; addedCount++; }
         else if (l.type === 'removed') { resRemoved++; removedCount++; }
@@ -1302,6 +1481,8 @@
       addedCount,
       removedCount,
       excludedCount,
+      quoteIgnoredCount,
+      ignoreQuotes: Boolean(opts.ignoreQuotes),
       errorNotes: ms.errorNotes || [],
       infoNotes: ms.infoNotes || [],
       resources: evaluatedResources
@@ -1385,6 +1566,8 @@
     classifyDiffLine,
     compileExclusionPatterns,
     filterLinesWithExclusions,
+    normalizeYamlLineForQuoteCompare,
+    suppressQuoteOnlyDiffs,
     buildCompactHunks,
     buildSideBySideRows,
     parseHelmDiffReport,

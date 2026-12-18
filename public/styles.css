@@ -1,4 +1,5 @@
 :root {
+  --sbs-left-pct: 50%;
   --bg: #0d1117;
   --surface: #161b22;
   --surface-2: #1c222b;
@@ -816,6 +817,7 @@ body {
 }
 
 .sbs-table thead th {
+  position: relative;
   background: var(--surface-2);
   color: var(--muted);
   font-family: var(--sans);
@@ -830,6 +832,92 @@ body {
   border-right: 1px solid var(--border);
 }
 
+.sbs-col-left-width {
+  width: calc(var(--sbs-left-pct, 50%) - 24px);
+}
+
+.sbs-col-right-width {
+  width: calc(100% - var(--sbs-left-pct, 50%) - 24px);
+}
+
+.sbs-resizer {
+  position: absolute;
+  top: 0;
+  right: -5px;
+  width: 10px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 3;
+}
+
+.sbs-resizer::after {
+  content: '';
+  position: absolute;
+  top: 20%;
+  bottom: 20%;
+  left: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--border);
+  transition: background 0.15s;
+}
+
+.sbs-resizer:hover::after,
+body.sbs-resizing .sbs-resizer::after {
+  background: var(--accent);
+}
+
+body.sbs-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.sbs-size-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 3px 10px;
+}
+
+.sbs-range-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+#sbsWidthRange {
+  width: 90px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.ms-quote-btn {
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: var(--sans);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ms-quote-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.ms-quote-btn.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-color: rgba(88, 166, 255, 0.45);
+}
+
 .sbs-gutter {
   width: 24px;
   text-align: center;
@@ -840,7 +928,6 @@ body {
 }
 
 .sbs-code {
-  width: calc(50% - 24px);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   vertical-align: top;

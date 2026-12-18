@@ -24,6 +24,8 @@
     blockAware: true,
     compact: true,
     viewLayout: 'unified',
+    sbsLeftPct: 50,
+    ignoreQuotesByMs: Object.create(null),
     lastEvaluatedItems: []
   };
 
@@ -70,6 +72,10 @@
   const activeExclusionChips = document.getElementById('activeExclusionChips');
   const viewUnifiedBtn = document.getElementById('viewUnifiedBtn');
   const viewSbsBtn = document.getElementById('viewSbsBtn');
+  const sbsSizeControls = document.getElementById('sbsSizeControls');
+  const sbsWidthRange = document.getElementById('sbsWidthRange');
+  const sbsSplitLabel = document.getElementById('sbsSplitLabel');
+  const sbsResetBtn = document.getElementById('sbsResetBtn');
   const blockAwareToggle = document.getElementById('blockAwareToggle');
   const compactViewToggle = document.getElementById('compactViewToggle');
   const themeToggleBtn = document.getElementById('themeToggleBtn');
@@ -340,26 +346,33 @@
 
   function getEvaluatedAllItems() {
     const compiled = Engine.compileExclusionPatterns(state.exclusions);
-    const opts = { blockAware: state.blockAware, compact: state.compact, contextLines: 3 };
+    const baseOpts = { blockAware: state.blockAware, compact: state.compact, contextLines: 3 };
 
     if (state.mode === 'helm-vs-cluster') {
       if (!state.clusterReport) return [];
-      return state.clusterReport.microservices.map((ms) => Engine.evaluateClusterMs(ms, compiled, opts));
+      return state.clusterReport.microservices.map((ms) =>
+        Engine.evaluateClusterMs(ms, compiled, Object.assign({}, baseOpts, {
+          ignoreQuotes: Boolean(state.ignoreQuotesByMs[ms.name])
+        }))
+      );
     }
 
     if (state.mode === 'kubectl-diff') {
       if (!state.kubectlReport) return [];
-      const kOpts = Object.assign({}, opts, {
-        direction: state.direction,
-        kindFilter: state.kindFilter
-      });
-      return state.kubectlReport.microservices.map((ms) => Engine.evaluateKubectlMs(ms, compiled, kOpts));
+      return state.kubectlReport.microservices.map((ms) =>
+        Engine.evaluateKubectlMs(ms, compiled, Object.assign({}, baseOpts, {
+          direction: state.direction,
+          kindFilter: state.kindFilter,
+          ignoreQuotes: Boolean(state.ignoreQuotesByMs[ms.name])
+        }))
+      );
     }
 
     const pair = getActiveEnvPair(state.mode);
     if (!pair.env1 || !pair.env2) return [];
-    const comparison = Engine.evaluateEnvComparison(pair.env1, pair.env2, compiled, Object.assign({}, opts, {
-      kindFilter: state.kindFilter
+    const comparison = Engine.evaluateEnvComparison(pair.env1, pair.env2, compiled, Object.assign({}, baseOpts, {
+      kindFilter: state.kindFilter,
+      ignoreQuotesMap: state.ignoreQuotesByMs
     }));
     return comparison.microservices;
   }
@@ -610,8 +623,12 @@
                 <span class="badge badge-${escapeHtml(ms.status)}">${escapeHtml(statusBadgeLabel(ms.status))}</span>
                 <span class="ms-name">${escapeHtml(ms.name)}</span>
                 ${ms.excludedCount > 0 ? `<span class="ms-excluded-note">${ms.excludedCount} line(s) excluded</span>` : ''}
+                ${ms.quoteIgnoredCount > 0 ? `<span class="ms-excluded-note">${ms.quoteIgnoredCount} quote-diff(s) ignored</span>` : ''}
               </div>
               <div class="ms-counts">
+                <button type="button" class="ms-quote-btn ${ms.ignoreQuotes ? 'active' : ''}" data-quote-ms="${escapeHtml(ms.name)}" title="Ignore diff when key and value are identical except for &quot;&quot; and &#39;&#39;">
+                  ${ms.ignoreQuotes ? 'Quotes Ignored' : 'Ignore "" / \'\''}
+                </button>
                 ${ms.addedCount > 0 ? `<span class="stat-add">+${ms.addedCount}</span>` : ''}
                 ${ms.removedCount > 0 ? `<span class="stat-del">-${ms.removedCount}</span>` : ''}
               </div>
@@ -725,6 +742,7 @@
       direction: state.direction,
       kindFilter: state.kindFilter,
       viewLayout: state.viewLayout,
+      sbsLeftPct: state.sbsLeftPct,
       items
     });
 
@@ -886,10 +904,19 @@
     render();
   });
 
+  function setSbsLeftPct(pct) {
+    const clamped = Math.round(Math.min(80, Math.max(20, Number(pct) || 50)));
+    state.sbsLeftPct = clamped;
+    document.documentElement.style.setProperty('--sbs-left-pct', clamped + '%');
+    sbsWidthRange.value = String(clamped);
+    sbsSplitLabel.textContent = `${clamped}% / ${100 - clamped}%`;
+  }
+
   function setViewLayout(layout) {
     state.viewLayout = layout === 'side-by-side' ? 'side-by-side' : 'unified';
     viewUnifiedBtn.classList.toggle('active', state.viewLayout === 'unified');
     viewSbsBtn.classList.toggle('active', state.viewLayout === 'side-by-side');
+    sbsSizeControls.classList.toggle('hidden', state.viewLayout !== 'side-by-side');
     if (getEvaluatedAllItems().length > 0) {
       render();
     }
@@ -897,6 +924,52 @@
 
   viewUnifiedBtn.addEventListener('click', () => setViewLayout('unified'));
   viewSbsBtn.addEventListener('click', () => setViewLayout('side-by-side'));
+
+  sbsWidthRange.addEventListener('input', (e) => {
+    setSbsLeftPct(e.target.value);
+  });
+  sbsResetBtn.addEventListener('click', () => setSbsLeftPct(50));
+
+  // Drag resizer directly on Side-by-Side table headers
+  let activeResizingTable = null;
+  diffContainer.addEventListener('mousedown', (e) => {
+    const handle = e.target.closest('.sbs-resizer');
+    if (!handle) return;
+    e.preventDefault();
+    activeResizingTable = handle.closest('.sbs-table');
+    document.body.classList.add('sbs-resizing');
+  });
+  document.addEventListener('mousemove', (e) => {
+    if (!activeResizingTable) return;
+    const rect = activeResizingTable.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    setSbsLeftPct(pct);
+  });
+  document.addEventListener('mouseup', () => {
+    if (activeResizingTable) {
+      activeResizingTable = null;
+      document.body.classList.remove('sbs-resizing');
+    }
+  });
+  diffContainer.addEventListener('dblclick', (e) => {
+    if (e.target.closest('.sbs-resizer')) {
+      setSbsLeftPct(50);
+    }
+  });
+
+  // Per-Microservice "Ignore Quotes" button handler
+  diffContainer.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-quote-ms]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const msName = btn.getAttribute('data-quote-ms');
+    if (!msName) return;
+    state.ignoreQuotesByMs[msName] = !state.ignoreQuotesByMs[msName];
+    refreshMsDropdown();
+    render();
+  });
 
   blockAwareToggle.addEventListener('change', (e) => {
     state.blockAware = e.target.checked;

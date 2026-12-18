@@ -422,6 +422,99 @@ spec:
   assert.ok(sbsHtml.includes('Env 1 (-): dev1'));
   assert.ok(sbsHtml.includes('Env 2 (+): qa1'));
 
+  // 8. YAML block-path exclusion (metadata.annotations vs spec.template.metadata.annotations)
+  const yamlBlockLines = [
+    'apiVersion: apps/v1',
+    'kind: Deployment',
+    'metadata:',
+    '  name: demo',
+    '  annotations:',
+    '    change-cause: old',
+    'spec:',
+    '  template:',
+    '    metadata:',
+    '      annotations:',
+    '        keep-me: "yes"',
+    '    spec:',
+    '      containers:',
+    '        - name: app',
+    '          env:',
+    '            - name: TZ',
+    '              value: UTC',
+    '            - name: PORT',
+    '              value: "8080"'
+  ];
+  const pathPatterns = Engine.compileExclusionPatterns(['metadata.annotations', 'TZ']);
+  // Note: 'metadata.annotations' matches both metadata.annotations and spec.template.metadata.annotations if suffix matches!
+  // Let's verify exact path matching: 'spec.template.metadata.annotations' only excludes pod template annotations.
+  const podOnlyPatterns = Engine.compileExclusionPatterns(['spec.template.metadata.annotations', 'TZ']);
+  const blockFiltered = Engine.filterLinesWithExclusions(yamlBlockLines, podOnlyPatterns, {
+    blockAware: true,
+    isDiffFormat: false
+  });
+  const blockText = blockFiltered.lines.join('\n');
+  assert.ok(blockText.includes('change-cause: old'), 'Top-level metadata.annotations should remain');
+  assert.ok(!blockText.includes('keep-me: "yes"'), 'spec.template.metadata.annotations block should be excluded');
+  assert.ok(!blockText.includes('value: UTC'), 'List item child value: UTC under - name: TZ should be excluded');
+  assert.ok(blockText.includes('value: "8080"'), 'Sibling list item PORT should remain');
+  void pathPatterns;
+
+  // 9. Quote-only diff suppression ("..." vs '...' vs unquoted)
+  const quoteDiffInput = [
+    { type: 'removed', text: '-   SERVER_PORT: 8070' },
+    { type: 'removed', text: "-   JHIPSTER_CORS_ALLOWED_HEADERS: '*'" },
+    { type: 'removed', text: '-   LOG_LEVEL: "DEBUG"' },
+    { type: 'added', text: '+   SERVER_PORT: "8070"' },
+    { type: 'added', text: '+   JHIPSTER_CORS_ALLOWED_HEADERS: "*"' },
+    { type: 'added', text: "+   LOG_LEVEL: 'INFO'" }
+  ];
+  const qSuppressed = Engine.suppressQuoteOnlyDiffs(quoteDiffInput);
+  assert.equal(qSuppressed.suppressedCount, 2);
+  assert.equal(qSuppressed.lines.filter((l) => l.type === 'added' || l.type === 'removed').length, 2);
+  assert.ok(qSuppressed.lines.some((l) => l.type === 'removed' && l.text.includes('LOG_LEVEL: "DEBUG"')));
+  assert.ok(qSuppressed.lines.some((l) => l.type === 'added' && l.text.includes("LOG_LEVEL: 'INFO'")));
+
+  // Test per-MS ignoreQuotesMap in evaluateEnvComparison
+  const quoteEnv1 = {
+    name: 'dev1',
+    microservices: {
+      svcA: { name: 'svcA', release: 'svcA', status: 'deployed', manifestText: 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  PORT: 8080' },
+      svcB: { name: 'svcB', release: 'svcB', status: 'deployed', manifestText: 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\ndata:\n  PORT: 9090' }
+    }
+  };
+  const quoteEnv2 = {
+    name: 'qa1',
+    microservices: {
+      svcA: { name: 'svcA', release: 'svcA', status: 'deployed', manifestText: 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  PORT: "8080"' },
+      svcB: { name: 'svcB', release: 'svcB', status: 'deployed', manifestText: 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\ndata:\n  PORT: \'9090\'' }
+    }
+  };
+  const cmpQuotePerMs = Engine.evaluateEnvComparison(quoteEnv1, quoteEnv2, [], {
+    ignoreQuotesMap: { svcA: true }
+  });
+  const resSvcA = cmpQuotePerMs.microservices.find((m) => m.name === 'svcA');
+  const resSvcB = cmpQuotePerMs.microservices.find((m) => m.name === 'svcB');
+  assert.equal(resSvcA.status, 'clean');
+  assert.equal(resSvcA.quoteIgnoredCount, 1);
+  assert.equal(resSvcB.status, 'changed');
+  assert.equal(resSvcB.quoteIgnoredCount, 0);
+
+  // 10. Side-by-Side column split preserved in HTML export
+  const sbsResizedHtml = Exporter.generateStandaloneHtmlReport({
+    mode: 'kubectl-env-vs-env',
+    title: 'Resized SBS',
+    tag: '',
+    selectedMs: 'ALL',
+    exclusions: [],
+    env1: kEnvs[0],
+    env2: kEnvs[1],
+    viewLayout: 'side-by-side',
+    sbsLeftPct: 65,
+    items: kEnvAll.microservices
+  });
+  assert.ok(sbsResizedHtml.includes('--sbs-left-pct: 65%'));
+  assert.ok(sbsResizedHtml.includes('class="sbs-resizer"'));
+
   console.log('Unit tests passed!');
 }
 

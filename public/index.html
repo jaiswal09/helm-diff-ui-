@@ -211,6 +211,11 @@
               <button type="button" class="layout-btn active" id="viewUnifiedBtn" data-layout="unified">Unified</button>
               <button type="button" class="layout-btn" id="viewSbsBtn" data-layout="side-by-side">Side-by-Side</button>
             </div>
+            <div class="sbs-size-controls hidden" id="sbsSizeControls">
+              <label for="sbsWidthRange" class="sbs-range-label">Split: <span id="sbsSplitLabel">50% / 50%</span></label>
+              <input type="range" id="sbsWidthRange" min="20" max="80" value="50" title="Resize left vs right column width" />
+              <button type="button" class="btn-link" id="sbsResetBtn">50/50</button>
+            </div>
             <label class="checkbox-label" title="When enabled, excluding a YAML parent key like 'resources' or 'annotations' also excludes its nested child lines.">
               <input type="checkbox" id="blockAwareToggle" checked />
               <span>YAML block-aware exclude</span>
@@ -227,12 +232,26 @@
           <input
             type="text"
             id="excludeInput"
-            placeholder="Type parameter(s), e.g. replicas, resources, SPRING_PROFILES_ACTIVE, /regex/ (comma or Enter)"
+            placeholder="Type key or YAML block path, e.g. metadata.annotations, spec.strategy, resources, livenessProbe, /regex/ (comma or Enter)"
           />
           <button type="button" class="btn btn-secondary" id="addExcludeBtn">Add Exclude</button>
         </div>
 
         <div class="active-exclusions" id="activeExclusionChips"></div>
+
+        <div class="preset-exclusions">
+          <span class="preset-label">YAML blocks:</span>
+          <button type="button" class="preset-chip" data-param="metadata.annotations">metadata.annotations</button>
+          <button type="button" class="preset-chip" data-param="metadata.labels">metadata.labels</button>
+          <button type="button" class="preset-chip" data-param="spec.strategy">spec.strategy</button>
+          <button type="button" class="preset-chip" data-param="livenessProbe">livenessProbe</button>
+          <button type="button" class="preset-chip" data-param="readinessProbe">readinessProbe</button>
+          <button type="button" class="preset-chip" data-param="securityContext">securityContext</button>
+          <button type="button" class="preset-chip" data-param="topologySpreadConstraints">topologySpreadConstraints</button>
+          <button type="button" class="preset-chip" data-param="initContainers">initContainers</button>
+          <button type="button" class="preset-chip" data-param="volumeMounts">volumeMounts</button>
+          <button type="button" class="preset-chip" data-param="volumes">volumes</button>
+        </div>
 
         <div class="preset-exclusions">
           <span class="preset-label">Quick presets:</span>

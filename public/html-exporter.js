@@ -105,9 +105,15 @@
     }).join('');
 
     return `<table class="sbs-table">
+      <colgroup>
+        <col style="width:24px" />
+        <col class="sbs-col-left-width" />
+        <col style="width:24px" />
+        <col class="sbs-col-right-width" />
+      </colgroup>
       <thead>
         <tr>
-          <th colspan="2" class="sbs-col-left">${escapeHtml(sideLabels.left)}</th>
+          <th colspan="2" class="sbs-col-left">${escapeHtml(sideLabels.left)}<span class="sbs-resizer" title="Drag to resize columns (double-click to reset 50/50)"></span></th>
           <th colspan="2">${escapeHtml(sideLabels.right)}</th>
         </tr>
       </thead>
@@ -161,8 +167,11 @@
       direction,
       kindFilter,
       viewLayout,
+      sbsLeftPct,
       items
     } = options;
+
+    const clampedPct = Math.min(80, Math.max(20, Number(sbsLeftPct) || 50));
 
     const sideLabels = getSideLabels({ mode, env1, env2, direction });
 
@@ -229,6 +238,7 @@
               <span class="badge badge-${escapeHtml(ms.status)}">${statusBadgeLabel(ms.status)}</span>
               <span class="ms-name">${escapeHtml(ms.name)}</span>
               ${ms.excludedCount > 0 ? `<span class="excluded-note">${ms.excludedCount} line(s) excluded</span>` : ''}
+              ${ms.quoteIgnoredCount > 0 ? `<span class="excluded-note">${ms.quoteIgnoredCount} quote-diff(s) ignored</span>` : ''}
             </div>
             <div class="ms-counts">
               ${ms.addedCount > 0 ? `<span class="stat-add">+${ms.addedCount}</span>` : ''}
@@ -252,6 +262,7 @@
   <title>${escapeHtml(title || 'Helm Diff Report')}${tag ? ' [' + escapeHtml(tag) + ']' : ''}</title>
   <style>
     :root {
+      --sbs-left-pct: ${clampedPct}%;
       --bg: #0d1117;
       --surface: #161b22;
       --surface-2: #1c222b;
@@ -488,6 +499,7 @@
       background: var(--bg);
     }
     .sbs-table thead th {
+      position: relative;
       background: var(--surface-2);
       color: var(--muted);
       font-family: var(--sans);
@@ -498,8 +510,12 @@
       border-bottom: 1px solid var(--border);
     }
     .sbs-table thead th.sbs-col-left { border-right: 1px solid var(--border); }
+    .sbs-col-left-width { width: calc(var(--sbs-left-pct, 50%) - 24px); }
+    .sbs-col-right-width { width: calc(100% - var(--sbs-left-pct, 50%) - 24px); }
+    .sbs-resizer { position: absolute; top: 0; right: -5px; width: 10px; height: 100%; cursor: col-resize; z-index: 3; }
+    .sbs-resizer::after { content: ''; position: absolute; top: 20%; bottom: 20%; left: 4px; width: 2px; border-radius: 2px; background: var(--border); }
     .sbs-gutter { width: 24px; text-align: center; color: var(--muted); user-select: none; vertical-align: top; padding: 1px 0; }
-    .sbs-code { width: calc(50% - 24px); white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; padding: 1px 10px 1px 4px; }
+    .sbs-code { white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; padding: 1px 10px 1px 4px; }
     .sbs-left-cell { border-right: 1px solid var(--border); }
     .sbs-cell-removed { background: var(--del-bg); color: var(--del-text); }
     .sbs-cell-added { background: var(--add-bg); color: var(--add-text); }
@@ -583,6 +599,28 @@
         card.open = open;
       });
     }
+    (function () {
+      var activeTable = null;
+      document.addEventListener('mousedown', function (e) {
+        var handle = e.target.closest('.sbs-resizer');
+        if (!handle) return;
+        e.preventDefault();
+        activeTable = handle.closest('.sbs-table');
+      });
+      document.addEventListener('mousemove', function (e) {
+        if (!activeTable) return;
+        var rect = activeTable.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        var pct = Math.min(80, Math.max(20, ((e.clientX - rect.left) / rect.width) * 100));
+        document.documentElement.style.setProperty('--sbs-left-pct', pct.toFixed(1) + '%');
+      });
+      document.addEventListener('mouseup', function () { activeTable = null; });
+      document.addEventListener('dblclick', function (e) {
+        if (e.target.closest('.sbs-resizer')) {
+          document.documentElement.style.setProperty('--sbs-left-pct', '50%');
+        }
+      });
+    })();
   </script>
 </body>
 </html>`;
