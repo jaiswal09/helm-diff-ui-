@@ -391,5 +391,5 @@ Export-EnvironmentSnapshot `
 
 Write-Host "`n=======================================================" -ForegroundColor Green
 Write-Host "Done! Both environments saved in: $targetFile" -ForegroundColor Green
-Write-Host "Open the Helm Diff UI -> 'Env vs Env' tab and import this file." -ForegroundColor Green
+Write-Host "Open the Helm Diff UI -> 'Helm Env vs Helm Env' tab and import this file." -ForegroundColor Green
 Write-Host "=======================================================" -ForegroundColor Green

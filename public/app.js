@@ -5,18 +5,17 @@
   const Exporter = window.HelmHtmlExporter;
 
   const state = {
-    mode: 'helm-vs-cluster', // 'helm-vs-cluster' | 'env-vs-env' | 'kubectl-diff'
+    mode: 'helm-vs-cluster', // 'helm-vs-cluster' | 'env-vs-env' | 'kubectl-diff' | 'kubectl-env-vs-env'
     clusterReport: null,
     clusterFileName: '',
     kubectlReport: null,
     kubectlFileName: '',
     kindFilter: 'ALL',
     direction: 'cluster-to-repo',
-    env1: null,
-    env2: null,
-    env1FileName: '',
-    env2FileName: '',
-    envCombinedFileName: '',
+    envPairs: {
+      'env-vs-env': { env1: null, env2: null, env1FileName: '', env2FileName: '', combinedFileName: '' },
+      'kubectl-env-vs-env': { env1: null, env2: null, env1FileName: '', env2FileName: '', combinedFileName: '' }
+    },
     selectedMs: 'ALL',
     statusFilter: 'all',
     searchQuery: '',
@@ -31,9 +30,11 @@
   const tabCluster = document.getElementById('tabCluster');
   const tabEnv = document.getElementById('tabEnv');
   const tabKubectl = document.getElementById('tabKubectl');
+  const tabKubectlEnv = document.getElementById('tabKubectlEnv');
   const importClusterPanel = document.getElementById('importClusterPanel');
   const importEnvPanel = document.getElementById('importEnvPanel');
   const importKubectlPanel = document.getElementById('importKubectlPanel');
+  const importKubectlEnvPanel = document.getElementById('importKubectlEnvPanel');
   const clusterDropzone = document.getElementById('clusterDropzone');
   const clusterFileInput = document.getElementById('clusterFileInput');
   const kubectlDropzone = document.getElementById('kubectlDropzone');
@@ -45,6 +46,13 @@
   const env1FileLabel = document.getElementById('env1FileLabel');
   const env2FileLabel = document.getElementById('env2FileLabel');
   const swapEnvsBtn = document.getElementById('swapEnvsBtn');
+  const kubectlEnvCombinedDropzone = document.getElementById('kubectlEnvCombinedDropzone');
+  const kubectlEnvCombinedInput = document.getElementById('kubectlEnvCombinedInput');
+  const kubectlEnv1FileInput = document.getElementById('kubectlEnv1FileInput');
+  const kubectlEnv2FileInput = document.getElementById('kubectlEnv2FileInput');
+  const kubectlEnv1FileLabel = document.getElementById('kubectlEnv1FileLabel');
+  const kubectlEnv2FileLabel = document.getElementById('kubectlEnv2FileLabel');
+  const swapKubectlEnvsBtn = document.getElementById('swapKubectlEnvsBtn');
   const workspaceFileChips = document.getElementById('workspaceFileChips');
 
   const msSelect = document.getElementById('msSelect');
@@ -73,17 +81,35 @@
     return Exporter.escapeHtml(str);
   }
 
+  function isEnvComparisonMode(mode) {
+    return mode === 'env-vs-env' || mode === 'kubectl-env-vs-env';
+  }
+
+  function getEnvUiRefs(mode) {
+    if (mode === 'kubectl-env-vs-env') {
+      return { env1Label: kubectlEnv1FileLabel, env2Label: kubectlEnv2FileLabel, swapBtn: swapKubectlEnvsBtn };
+    }
+    return { env1Label: env1FileLabel, env2Label: env2FileLabel, swapBtn: swapEnvsBtn };
+  }
+
+  function getActiveEnvPair(mode) {
+    return state.envPairs[mode || state.mode] || state.envPairs['env-vs-env'];
+  }
+
   function setMode(mode) {
     state.mode = mode;
     tabCluster.classList.toggle('active', mode === 'helm-vs-cluster');
     tabEnv.classList.toggle('active', mode === 'env-vs-env');
     tabKubectl.classList.toggle('active', mode === 'kubectl-diff');
+    tabKubectlEnv.classList.toggle('active', mode === 'kubectl-env-vs-env');
     importClusterPanel.classList.toggle('hidden', mode !== 'helm-vs-cluster');
     importEnvPanel.classList.toggle('hidden', mode !== 'env-vs-env');
     importKubectlPanel.classList.toggle('hidden', mode !== 'kubectl-diff');
-    kindFilterGroup.classList.toggle('hidden', mode !== 'kubectl-diff');
+    importKubectlEnvPanel.classList.toggle('hidden', mode !== 'kubectl-env-vs-env');
+    kindFilterGroup.classList.toggle('hidden', mode === 'helm-vs-cluster');
     directionGroup.classList.toggle('hidden', mode !== 'kubectl-diff');
     state.selectedMs = 'ALL';
+    state.kindFilter = 'ALL';
     refreshKindDropdown();
     refreshMsDropdown();
     render();
@@ -172,16 +198,42 @@
     }
   }
 
-  function refreshKindDropdown() {
-    if (state.mode !== 'kubectl-diff' || !state.kubectlReport) {
+  function refreshKindDropdown(explicitKinds) {
+    if (state.mode === 'helm-vs-cluster') {
       kindFilter.disabled = true;
       directionSelect.disabled = true;
       kindFilter.innerHTML = '<option value="ALL">ALL Kinds</option>';
       return;
     }
+
+    let kinds = [];
+    if (state.mode === 'kubectl-diff') {
+      if (!state.kubectlReport) {
+        kindFilter.disabled = true;
+        directionSelect.disabled = true;
+        kindFilter.innerHTML = '<option value="ALL">ALL Kinds</option>';
+        return;
+      }
+      kinds = state.kubectlReport.kinds || [];
+      directionSelect.disabled = false;
+      directionSelect.value = state.direction;
+    } else if (isEnvComparisonMode(state.mode)) {
+      directionSelect.disabled = true;
+      const pair = getActiveEnvPair(state.mode);
+      if (!pair.env1 || !pair.env2) {
+        kindFilter.disabled = true;
+        kindFilter.innerHTML = '<option value="ALL">ALL Kinds</option>';
+        return;
+      }
+      if (Array.isArray(explicitKinds)) {
+        kinds = explicitKinds;
+      } else {
+        const cmp = Engine.evaluateEnvComparison(pair.env1, pair.env2, [], { kindFilter: 'ALL' });
+        kinds = cmp.kinds || [];
+      }
+    }
+
     kindFilter.disabled = false;
-    directionSelect.disabled = false;
-    const kinds = state.kubectlReport.kinds || [];
     const options = ['<option value="ALL">ALL Kinds</option>'].concat(
       kinds.map((k) => `<option value="${escapeHtml(k)}">${escapeHtml(k)}</option>`)
     );
@@ -192,64 +244,93 @@
       kindFilter.value = 'ALL';
       state.kindFilter = 'ALL';
     }
-    directionSelect.value = state.direction;
   }
 
-  function loadCombinedEnvContent(fileName, content) {
+  function loadCombinedEnvContent(targetMode, fileName, content) {
     const envs = Engine.parseEnvSnapshotFile(content);
+    const pair = getActiveEnvPair(targetMode);
+    const ui = getEnvUiRefs(targetMode);
+
     if (envs.length < 2) {
       alert(
-        `Found ${envs.length} environment snapshot(s) in "${fileName}". An Env-vs-Env combined file needs at least 2 "## Environment Snapshot:" sections (Env 1 + appended Env 2). You can also load two separate files using the boxes on the right.`
+        `Found ${envs.length} environment snapshot(s) in "${fileName}". A combined file needs at least 2 "## Environment Snapshot:" sections (Env 1 + appended Env 2). You can also load two separate files using the boxes on the right.`
       );
       if (envs.length === 1) {
-        state.env1 = envs[0];
-        state.env1FileName = fileName;
-        env1FileLabel.textContent = `${envs[0].name} (${fileName})`;
+        pair.env1 = envs[0];
+        pair.env1FileName = fileName;
+        ui.env1Label.textContent = `${envs[0].name} (${fileName})`;
       }
       return;
     }
-    state.env1 = envs[0];
-    state.env2 = envs[1];
-    state.envCombinedFileName = fileName;
-    state.env1FileName = envs[0].name;
-    state.env2FileName = envs[1].name;
-    env1FileLabel.textContent = `Env 1: ${envs[0].name}`;
-    env2FileLabel.textContent = `Env 2: ${envs[1].name}`;
-    swapEnvsBtn.classList.remove('hidden');
+    pair.env1 = envs[0];
+    pair.env2 = envs[1];
+    pair.combinedFileName = fileName;
+    pair.env1FileName = envs[0].name;
+    pair.env2FileName = envs[1].name;
+    ui.env1Label.textContent = `Env 1: ${envs[0].name}`;
+    ui.env2Label.textContent = `Env 2: ${envs[1].name}`;
+    ui.swapBtn.classList.remove('hidden');
     if (!state.tag && (envs[0].tag || envs[1].tag)) {
       const combinedTag = [envs[0].tag, envs[1].tag].filter(Boolean).join(' vs ');
       state.tag = combinedTag;
       tagInput.value = combinedTag;
     }
     state.selectedMs = 'ALL';
-    if (state.mode !== 'env-vs-env') {
-      setMode('env-vs-env');
+    state.kindFilter = 'ALL';
+    if (state.mode !== targetMode) {
+      setMode(targetMode);
     } else {
+      refreshKindDropdown();
       refreshMsDropdown();
       render();
     }
   }
 
-  function loadSingleEnvContent(slot, fileName, content) {
+  function loadSingleEnvContent(targetMode, slot, fileName, content) {
     const envs = Engine.parseEnvSnapshotFile(content);
     if (envs.length === 0) {
       alert(`No "## Environment Snapshot:" section found in "${fileName}".`);
       return;
     }
     const chosen = envs[0];
+    const pair = getActiveEnvPair(targetMode);
+    const ui = getEnvUiRefs(targetMode);
+
     if (slot === 1) {
-      state.env1 = chosen;
-      state.env1FileName = fileName;
-      env1FileLabel.textContent = `Env 1: ${chosen.name}`;
+      pair.env1 = chosen;
+      pair.env1FileName = fileName;
+      ui.env1Label.textContent = `Env 1: ${chosen.name}`;
     } else {
-      state.env2 = chosen;
-      state.env2FileName = fileName;
-      env2FileLabel.textContent = `Env 2: ${chosen.name}`;
+      pair.env2 = chosen;
+      pair.env2FileName = fileName;
+      ui.env2Label.textContent = `Env 2: ${chosen.name}`;
     }
-    if (state.env1 && state.env2) {
-      swapEnvsBtn.classList.remove('hidden');
+    if (pair.env1 && pair.env2) {
+      ui.swapBtn.classList.remove('hidden');
     }
     state.selectedMs = 'ALL';
+    state.kindFilter = 'ALL';
+    if (state.mode !== targetMode) {
+      setMode(targetMode);
+    } else {
+      refreshKindDropdown();
+      refreshMsDropdown();
+      render();
+    }
+  }
+
+  function swapEnvPair(targetMode) {
+    const pair = getActiveEnvPair(targetMode);
+    const ui = getEnvUiRefs(targetMode);
+    if (!pair.env1 || !pair.env2) return;
+    const tmpEnv = pair.env1;
+    pair.env1 = pair.env2;
+    pair.env2 = tmpEnv;
+    const tmpName = pair.env1FileName;
+    pair.env1FileName = pair.env2FileName;
+    pair.env2FileName = tmpName;
+    ui.env1Label.textContent = `Env 1: ${pair.env1.name}`;
+    ui.env2Label.textContent = `Env 2: ${pair.env2.name}`;
     refreshMsDropdown();
     render();
   }
@@ -272,8 +353,11 @@
       return state.kubectlReport.microservices.map((ms) => Engine.evaluateKubectlMs(ms, compiled, kOpts));
     }
 
-    if (!state.env1 || !state.env2) return [];
-    const comparison = Engine.evaluateEnvComparison(state.env1, state.env2, compiled, opts);
+    const pair = getActiveEnvPair(state.mode);
+    if (!pair.env1 || !pair.env2) return [];
+    const comparison = Engine.evaluateEnvComparison(pair.env1, pair.env2, compiled, Object.assign({}, opts, {
+      kindFilter: state.kindFilter
+    }));
     return comparison.microservices;
   }
 
@@ -292,14 +376,15 @@
     }
 
     const prev = state.selectedMs;
+    const activePair = isEnvComparisonMode(state.mode) ? getActiveEnvPair(state.mode) : null;
     const options = [`<option value="ALL">ALL (${allItems.length} microservices)</option>`];
     for (const item of allItems) {
       let suffix = '';
       if (item.status === 'changed') suffix = ` (+${item.addedCount} / -${item.removedCount})`;
       else if (item.status === 'error') suffix = ' [ERROR]';
       else if (item.status === 'skipped') suffix = ' [SKIPPED]';
-      else if (item.status === 'only-env1') suffix = ` [ONLY ${state.env1.name}]`;
-      else if (item.status === 'only-env2') suffix = ` [ONLY ${state.env2.name}]`;
+      else if (item.status === 'only-env1') suffix = ` [ONLY ${activePair && activePair.env1 ? activePair.env1.name : 'ENV 1'}]`;
+      else if (item.status === 'only-env2') suffix = ` [ONLY ${activePair && activePair.env2 ? activePair.env2.name : 'ENV 2'}]`;
       else suffix = ' [NO DIFF]';
 
       options.push(`<option value="${escapeHtml(item.name)}">${escapeHtml(item.name + suffix)}</option>`);
@@ -346,13 +431,14 @@
   }
 
   function statusBadgeLabel(status) {
+    const activePair = isEnvComparisonMode(state.mode) ? getActiveEnvPair(state.mode) : null;
     switch (status) {
       case 'changed': return 'CHANGED';
       case 'clean': return 'NO DIFF';
       case 'error': return 'ERROR';
       case 'skipped': return 'SKIPPED';
-      case 'only-env1': return `ONLY IN ${(state.env1 && state.env1.name) || 'ENV 1'}`;
-      case 'only-env2': return `ONLY IN ${(state.env2 && state.env2.name) || 'ENV 2'}`;
+      case 'only-env1': return `ONLY IN ${(activePair && activePair.env1 && activePair.env1.name) || 'ENV 1'}`;
+      case 'only-env2': return `ONLY IN ${(activePair && activePair.env2 && activePair.env2.name) || 'ENV 2'}`;
       default: return String(status || '').toUpperCase();
     }
   }
@@ -364,8 +450,9 @@
     if (!hasData) {
       reportSummarySection.classList.add('hidden');
       state.lastEvaluatedItems = [];
-      if (state.mode === 'env-vs-env' && (state.env1 || state.env2)) {
-        const loadedName = state.env1 ? state.env1.name : state.env2.name;
+      const pair = isEnvComparisonMode(state.mode) ? getActiveEnvPair(state.mode) : null;
+      if (pair && (pair.env1 || pair.env2)) {
+        const loadedName = pair.env1 ? pair.env1.name : pair.env2.name;
         diffContainer.innerHTML = `
           <div class="empty-state">
             <h2>Waiting for Second Environment</h2>
@@ -376,8 +463,10 @@
           <div class="empty-state">
             <h2>No Diff File Loaded Yet</h2>
             <p>
-              In <strong>Helm vs Cluster</strong> mode, import a report generated by <code>helm-diff.ps1</code> (like <code>Diff-Prod-20261215.md</code>),
-              or switch to <strong>Env vs Env</strong> to compare two Kubernetes environments generated by <code>helm-env-extract.ps1</code>.
+              Choose one of the 4 tabs above: <strong>Helm vs Cluster</strong> (<code>helm-diff.ps1</code>),
+              <strong>Helm Env vs Helm Env</strong> (<code>helm-env-extract.ps1</code>),
+              <strong>Helm Repo vs kubectl diff</strong> (<code>helm-kubectl-diff.ps1</code>), or
+              <strong>kubectl Env vs kubectl Env</strong> (<code>kubectl-env-extract.ps1</code>).
             </p>
           </div>`;
       }
@@ -416,16 +505,21 @@
           <button type="button" class="btn btn-outline" id="collapseAllBtn">Collapse All</button>
         </div>`;
     } else {
+      const pair = getActiveEnvPair(state.mode);
+      const isKubeEnv = state.mode === 'kubectl-env-vs-env' || (pair.env1 && pair.env1.source === 'kubectl') || (pair.env2 && pair.env2.source === 'kubectl');
+      const titlePrefix = state.mode === 'kubectl-env-vs-env' ? 'kubectl Env vs kubectl Env' : 'Helm Env vs Helm Env';
       reportBanner.innerHTML = `
         <div>
           <div class="banner-title">
-            <span>Env Comparison: ${escapeHtml(state.env1.name)} vs ${escapeHtml(state.env2.name)}</span>
+            <span>${titlePrefix}: ${escapeHtml(pair.env1.name)} vs ${escapeHtml(pair.env2.name)}</span>
             ${tagHtml}
           </div>
           <div class="banner-meta">
-            <span><strong>Env 1 (-):</strong> ${escapeHtml(state.env1.name)} ${state.env1.region ? '(' + escapeHtml(state.env1.region) + ')' : ''} &mdash; <code>${escapeHtml(state.env1.context || 'n/a')}</code></span>
-            <span><strong>Env 2 (+):</strong> ${escapeHtml(state.env2.name)} ${state.env2.region ? '(' + escapeHtml(state.env2.region) + ')' : ''} &mdash; <code>${escapeHtml(state.env2.context || 'n/a')}</code></span>
-            ${state.env1.namespace ? `<span><strong>Namespace:</strong> ${escapeHtml(state.env1.namespace)}</span>` : ''}
+            <span><strong>Env 1 (-):</strong> ${escapeHtml(pair.env1.name)} ${pair.env1.region ? '(' + escapeHtml(pair.env1.region) + ')' : ''} &mdash; <code>${escapeHtml(pair.env1.context || 'n/a')}</code></span>
+            <span><strong>Env 2 (+):</strong> ${escapeHtml(pair.env2.name)} ${pair.env2.region ? '(' + escapeHtml(pair.env2.region) + ')' : ''} &mdash; <code>${escapeHtml(pair.env2.context || 'n/a')}</code></span>
+            ${pair.env1.namespace ? `<span><strong>Namespace:</strong> ${escapeHtml(pair.env1.namespace)}</span>` : ''}
+            <span><strong>Source:</strong> ${isKubeEnv ? 'Live kubectl' : 'Helm Manifests'}</span>
+            ${state.kindFilter !== 'ALL' ? `<span><strong>Kind:</strong> ${escapeHtml(state.kindFilter)}</span>` : ''}
           </div>
         </div>
         <div class="expand-controls">
@@ -463,18 +557,19 @@
     }
 
     // Render MS cards
+    const activePair = isEnvComparisonMode(state.mode) ? getActiveEnvPair(state.mode) : null;
     diffContainer.innerHTML = visibleItems
       .map((ms) => {
         const metaParts =
-          state.mode === 'env-vs-env'
+          isEnvComparisonMode(state.mode)
             ? [
                 ms.release ? `Release: <code>${escapeHtml(ms.release)}</code>` : '',
                 ms.env1Meta
-                  ? `${escapeHtml(state.env1.name)}: rev ${escapeHtml(ms.env1Meta.revision || '-')} (${escapeHtml(ms.env1Meta.chart || '-')})`
-                  : `${escapeHtml(state.env1.name)}: not deployed`,
+                  ? `${escapeHtml(activePair.env1.name)}: ${ms.env1Meta.revision ? 'rev ' + escapeHtml(ms.env1Meta.revision) + ' ' : ''}(${escapeHtml(ms.env1Meta.chart || ms.env1Meta.status || '-')})`
+                  : `${escapeHtml(activePair.env1.name)}: not deployed`,
                 ms.env2Meta
-                  ? `${escapeHtml(state.env2.name)}: rev ${escapeHtml(ms.env2Meta.revision || '-')} (${escapeHtml(ms.env2Meta.chart || '-')})`
-                  : `${escapeHtml(state.env2.name)}: not deployed`
+                  ? `${escapeHtml(activePair.env2.name)}: ${ms.env2Meta.revision ? 'rev ' + escapeHtml(ms.env2Meta.revision) + ' ' : ''}(${escapeHtml(ms.env2Meta.chart || ms.env2Meta.status || '-')})`
+                  : `${escapeHtml(activePair.env2.name)}: not deployed`
               ]
             : [
                 ms.release ? `Release: <code>${escapeHtml(ms.release)}</code>` : '',
@@ -613,11 +708,12 @@
           const text = payload.content || '';
           if (/^##\s+Environment Snapshot:/m.test(text)) {
             const envs = Engine.parseEnvSnapshotFile(text);
+            const targetMode = envs.some((e) => e.source === 'kubectl') ? 'kubectl-env-vs-env' : 'env-vs-env';
             if (envs.length >= 2) {
-              loadCombinedEnvContent(name, text);
+              loadCombinedEnvContent(targetMode, name, text);
             } else {
-              setMode('env-vs-env');
-              loadSingleEnvContent(state.env1 && !state.env2 ? 2 : 1, name, text);
+              const pair = getActiveEnvPair(targetMode);
+              loadSingleEnvContent(targetMode, pair.env1 && !pair.env2 ? 2 : 1, name, text);
             }
           } else if (/^#\s+Kubectl Drift Report/m.test(text) || /^###\s+Resource:/m.test(text)) {
             loadKubectlContent(name, text);
@@ -635,13 +731,15 @@
     const items = state.lastEvaluatedItems;
     if (!items || items.length === 0) return;
 
-    const isEnv = state.mode === 'env-vs-env';
+    const isEnv = isEnvComparisonMode(state.mode);
     const isKubectl = state.mode === 'kubectl-diff';
+    const pair = isEnv ? getActiveEnvPair(state.mode) : null;
     const activeMeta = isKubectl
       ? (state.kubectlReport && state.kubectlReport.meta)
       : (state.clusterReport && state.clusterReport.meta);
+    const isKubeEnv = state.mode === 'kubectl-env-vs-env';
     const title = isEnv
-      ? `Helm Env Diff — ${state.env1.name} vs ${state.env2.name}`
+      ? `${isKubeEnv ? 'kubectl Env vs kubectl Env' : 'Helm Env vs Helm Env'} — ${pair.env1.name} vs ${pair.env2.name}`
       : isKubectl
         ? (activeMeta && activeMeta.title) || 'Kubectl Drift Report'
         : (activeMeta && activeMeta.title) || 'Helm Diff Report';
@@ -653,8 +751,8 @@
       selectedMs: state.selectedMs,
       exclusions: state.exclusions,
       meta: activeMeta || null,
-      env1: state.env1,
-      env2: state.env2,
+      env1: pair ? pair.env1 : null,
+      env2: pair ? pair.env2 : null,
       direction: state.direction,
       kindFilter: state.kindFilter,
       items
@@ -665,7 +763,7 @@
     const scope = state.selectedMs === 'ALL' ? 'ALL' : state.selectedMs;
     const envSlug = ((activeMeta && activeMeta.environment) || 'cluster').replace(/[^a-zA-Z0-9._-]+/g, '-');
     const base = isEnv
-      ? `EnvDiff-${state.env1.name}-vs-${state.env2.name}-${scope}`
+      ? `${isKubeEnv ? 'KubectlEnvDiff' : 'HelmEnvDiff'}-${pair.env1.name}-vs-${pair.env2.name}-${scope}`
       : isKubectl
         ? `KubectlDiff-${envSlug}-${scope}`
         : `HelmDiff-${envSlug}-${scope}`;
@@ -686,10 +784,12 @@
   tabCluster.addEventListener('click', () => setMode('helm-vs-cluster'));
   tabEnv.addEventListener('click', () => setMode('env-vs-env'));
   tabKubectl.addEventListener('click', () => setMode('kubectl-diff'));
+  tabKubectlEnv.addEventListener('click', () => setMode('kubectl-env-vs-env'));
 
   wireDropzone(clusterDropzone, loadClusterContent);
   wireDropzone(kubectlDropzone, loadKubectlContent);
-  wireDropzone(envCombinedDropzone, loadCombinedEnvContent);
+  wireDropzone(envCombinedDropzone, (name, text) => loadCombinedEnvContent('env-vs-env', name, text));
+  wireDropzone(kubectlEnvCombinedDropzone, (name, text) => loadCombinedEnvContent('kubectl-env-vs-env', name, text));
 
   clusterFileInput.addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
@@ -717,35 +817,43 @@
 
   envCombinedInput.addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
-    if (file) readFileAndRun(file, loadCombinedEnvContent);
+    if (file) readFileAndRun(file, (name, text) => loadCombinedEnvContent('env-vs-env', name, text));
     e.target.value = '';
   });
 
   env1FileInput.addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
-    if (file) readFileAndRun(file, (name, text) => loadSingleEnvContent(1, name, text));
+    if (file) readFileAndRun(file, (name, text) => loadSingleEnvContent('env-vs-env', 1, name, text));
     e.target.value = '';
   });
 
   env2FileInput.addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
-    if (file) readFileAndRun(file, (name, text) => loadSingleEnvContent(2, name, text));
+    if (file) readFileAndRun(file, (name, text) => loadSingleEnvContent('env-vs-env', 2, name, text));
     e.target.value = '';
   });
 
-  swapEnvsBtn.addEventListener('click', () => {
-    if (!state.env1 || !state.env2) return;
-    const tmpEnv = state.env1;
-    state.env1 = state.env2;
-    state.env2 = tmpEnv;
-    const tmpName = state.env1FileName;
-    state.env1FileName = state.env2FileName;
-    state.env2FileName = tmpName;
-    env1FileLabel.textContent = `Env 1: ${state.env1.name}`;
-    env2FileLabel.textContent = `Env 2: ${state.env2.name}`;
-    refreshMsDropdown();
-    render();
+  swapEnvsBtn.addEventListener('click', () => swapEnvPair('env-vs-env'));
+
+  kubectlEnvCombinedInput.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) readFileAndRun(file, (name, text) => loadCombinedEnvContent('kubectl-env-vs-env', name, text));
+    e.target.value = '';
   });
+
+  kubectlEnv1FileInput.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) readFileAndRun(file, (name, text) => loadSingleEnvContent('kubectl-env-vs-env', 1, name, text));
+    e.target.value = '';
+  });
+
+  kubectlEnv2FileInput.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) readFileAndRun(file, (name, text) => loadSingleEnvContent('kubectl-env-vs-env', 2, name, text));
+    e.target.value = '';
+  });
+
+  swapKubectlEnvsBtn.addEventListener('click', () => swapEnvPair('kubectl-env-vs-env'));
 
   msSelect.addEventListener('change', (e) => {
     state.selectedMs = e.target.value;
@@ -759,7 +867,7 @@
 
   tagInput.addEventListener('input', (e) => {
     state.tag = e.target.value;
-    if (state.lastEvaluatedItems.length > 0 || state.clusterReport || (state.env1 && state.env2)) {
+    if (getEvaluatedAllItems().length > 0) {
       render();
     }
   });

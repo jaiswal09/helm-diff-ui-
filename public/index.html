@@ -22,10 +22,13 @@
           Helm vs Cluster
         </button>
         <button type="button" class="mode-tab" data-mode="env-vs-env" id="tabEnv">
-          Env vs Env
+          Helm Env vs Helm Env
         </button>
         <button type="button" class="mode-tab" data-mode="kubectl-diff" id="tabKubectl">
           Helm Repo vs kubectl diff
+        </button>
+        <button type="button" class="mode-tab" data-mode="kubectl-env-vs-env" id="tabKubectlEnv">
+          kubectl Env vs kubectl Env
         </button>
       </nav>
 
@@ -55,14 +58,14 @@
         </div>
       </div>
 
-      <!-- Env vs Env Import -->
+      <!-- Helm Env vs Helm Env Import -->
       <div id="importEnvPanel" class="import-mode-body hidden">
         <div class="env-import-grid">
           <div class="dropzone" id="envCombinedDropzone">
             <div class="dropzone-content">
-              <div class="dropzone-title">Import Combined Env-to-Env File (Recommended)</div>
+              <div class="dropzone-title">Import Combined Helm Env File (<code>EnvDiff-*.md</code>)</div>
               <div class="dropzone-sub">
-                Drop the single <code>.md</code> file produced by <code>helm-env-extract.ps1</code> (contains Env 1 + appended Env 2).
+                Drop the single <code>.md</code> file produced by <code>helm-env-extract.ps1</code> (contains Helm Env 1 + appended Helm Env 2).
               </div>
             </div>
             <label class="btn btn-secondary file-btn">
@@ -72,15 +75,15 @@
           </div>
 
           <div class="separate-env-box">
-            <div class="separate-title">Or compare two separate snapshot files:</div>
+            <div class="separate-title">Or compare two separate Helm snapshot files:</div>
             <div class="separate-inputs">
               <label class="btn btn-outline file-btn">
-                <span id="env1FileLabel">Load Env 1 File</span>
+                <span id="env1FileLabel">Load Helm Env 1</span>
                 <input type="file" id="env1FileInput" accept=".md,.txt" hidden />
               </label>
               <span class="vs-pill">VS</span>
               <label class="btn btn-outline file-btn">
-                <span id="env2FileLabel">Load Env 2 File</span>
+                <span id="env2FileLabel">Load Helm Env 2</span>
                 <input type="file" id="env2FileInput" accept=".md,.txt" hidden />
               </label>
               <button type="button" class="btn btn-outline hidden" id="swapEnvsBtn" title="Swap Env 1 and Env 2">
@@ -104,6 +107,42 @@
             Choose File
             <input type="file" id="kubectlFileInput" accept=".md,.txt,.log" hidden />
           </label>
+        </div>
+      </div>
+
+      <!-- kubectl Env vs kubectl Env Import -->
+      <div id="importKubectlEnvPanel" class="import-mode-body hidden">
+        <div class="env-import-grid">
+          <div class="dropzone" id="kubectlEnvCombinedDropzone">
+            <div class="dropzone-content">
+              <div class="dropzone-title">Import Combined Live kubectl Env File (<code>KubectlEnvDiff-*.md</code>)</div>
+              <div class="dropzone-sub">
+                Drop the single <code>.md</code> file produced by <code>kubectl-env-extract.ps1</code> (contains live kubectl Env 1 + appended Env 2).
+              </div>
+            </div>
+            <label class="btn btn-secondary file-btn">
+              Choose Combined File
+              <input type="file" id="kubectlEnvCombinedInput" accept=".md,.txt" hidden />
+            </label>
+          </div>
+
+          <div class="separate-env-box">
+            <div class="separate-title">Or compare two separate live kubectl snapshot files:</div>
+            <div class="separate-inputs">
+              <label class="btn btn-outline file-btn">
+                <span id="kubectlEnv1FileLabel">Load kubectl Env 1</span>
+                <input type="file" id="kubectlEnv1FileInput" accept=".md,.txt" hidden />
+              </label>
+              <span class="vs-pill">VS</span>
+              <label class="btn btn-outline file-btn">
+                <span id="kubectlEnv2FileLabel">Load kubectl Env 2</span>
+                <input type="file" id="kubectlEnv2FileInput" accept=".md,.txt" hidden />
+              </label>
+              <button type="button" class="btn btn-outline hidden" id="swapKubectlEnvsBtn" title="Swap kubectl Env 1 and Env 2">
+                Swap Envs
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

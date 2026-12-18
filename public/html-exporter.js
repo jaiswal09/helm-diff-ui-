@@ -46,11 +46,13 @@
       items
     } = options;
 
-    const modeLabel = mode === 'env-vs-env'
-      ? 'Env vs Env'
-      : mode === 'kubectl-diff'
-        ? 'Helm Repo vs kubectl diff'
-        : 'Helm vs Cluster';
+    const modeLabel = mode === 'kubectl-env-vs-env'
+      ? 'kubectl Env vs kubectl Env'
+      : mode === 'env-vs-env'
+        ? 'Helm Env vs Helm Env'
+        : mode === 'kubectl-diff'
+          ? 'Helm Repo vs kubectl diff'
+          : 'Helm vs Cluster';
 
     const totalAdded = items.reduce((sum, m) => sum + (m.addedCount || 0), 0);
     const totalRemoved = items.reduce((sum, m) => sum + (m.removedCount || 0), 0);
@@ -60,10 +62,13 @@
     const skippedCount = items.filter((m) => m.status === 'skipped').length;
     const generatedAt = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
 
-    const subtitleHtml = mode === 'env-vs-env'
+    const isEnvMode = mode === 'env-vs-env' || mode === 'kubectl-env-vs-env';
+    const subtitleHtml = isEnvMode
       ? `<span><strong>Env 1:</strong> ${escapeHtml(env1 && env1.name || 'Env 1')} ${env1 && env1.region ? '(' + escapeHtml(env1.region) + ')' : ''}</span>
          <span><strong>Env 2:</strong> ${escapeHtml(env2 && env2.name || 'Env 2')} ${env2 && env2.region ? '(' + escapeHtml(env2.region) + ')' : ''}</span>
-         ${env1 && env1.namespace ? `<span><strong>Namespace:</strong> ${escapeHtml(env1.namespace)}</span>` : ''}`
+         ${env1 && env1.namespace ? `<span><strong>Namespace:</strong> ${escapeHtml(env1.namespace)}</span>` : ''}
+         ${mode === 'kubectl-env-vs-env' || (env1 && env1.source === 'kubectl') || (env2 && env2.source === 'kubectl') ? '<span><strong>Source:</strong> Live kubectl</span>' : '<span><strong>Source:</strong> Helm Manifests</span>'}
+         ${kindFilter && kindFilter !== 'ALL' ? `<span><strong>Kind Filter:</strong> ${escapeHtml(kindFilter)}</span>` : ''}`
       : `${meta && meta.environment ? `<span><strong>Environment:</strong> ${escapeHtml(meta.environment)}</span>` : ''}
          ${meta && meta.context ? `<span><strong>Context:</strong> ${escapeHtml(meta.context)}</span>` : ''}
          ${meta && meta.namespace ? `<span><strong>Namespace:</strong> ${escapeHtml(meta.namespace)}</span>` : ''}
@@ -77,7 +82,7 @@
 
     const msCardsHtml = items.map((ms, msIndex) => {
       const hasContent = ms.resources && ms.resources.length > 0;
-      const metaLine = mode === 'env-vs-env'
+      const metaLine = isEnvMode
         ? [
             ms.release ? `Release: <code>${escapeHtml(ms.release)}</code>` : '',
             ms.env1Meta ? `${escapeHtml(env1.name)}: rev ${escapeHtml(ms.env1Meta.revision || '-')} (${escapeHtml(ms.env1Meta.chart || '-')})` : `${escapeHtml(env1 && env1.name || 'Env 1')}: not found`,

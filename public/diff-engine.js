@@ -549,6 +549,7 @@
           flushEnv();
           currentEnv = {
             name: envHeader[1].trim(),
+            source: 'helm',
             date: '',
             region: '',
             context: '',
@@ -583,6 +584,7 @@
 
         if (!currentMs) {
           if (line.startsWith('- Date:')) currentEnv.date = line.slice(7).trim();
+          else if (line.startsWith('- Source:')) currentEnv.source = line.slice(9).trim();
           else if (line.startsWith('- Environment:')) currentEnv.name = line.slice(14).trim() || currentEnv.name;
           else if (line.startsWith('- Region:')) currentEnv.region = line.slice(9).trim();
           else if (line.startsWith('- Kubernetes context:')) currentEnv.context = line.slice(21).trim();
@@ -792,12 +794,13 @@
    * Compares Env 1 and Env 2 snapshots across all microservices with exclusion filters.
    */
   function evaluateEnvComparison(env1, env2, compiledPatterns, options) {
-    const opts = Object.assign({ blockAware: true, compact: true, contextLines: 3 }, options || {});
+    const opts = Object.assign({ blockAware: true, compact: true, contextLines: 3, kindFilter: 'ALL' }, options || {});
     const allNamesSet = new Set([
       ...Object.keys((env1 && env1.microservices) || {}),
       ...Object.keys((env2 && env2.microservices) || {})
     ]);
     const allNames = Array.from(allNamesSet);
+    const allKinds = new Set();
 
     const microservices = allNames.map((msName) => {
       const m1 = env1 && env1.microservices ? env1.microservices[msName] : null;
@@ -809,6 +812,9 @@
 
       const docs1 = m1 ? splitK8sManifestDocuments(m1.manifestText) : [];
       const docs2 = m2 ? splitK8sManifestDocuments(m2.manifestText) : [];
+
+      for (const d of docs1) if (d.kind) allKinds.add(d.kind);
+      for (const d of docs2) if (d.kind) allKinds.add(d.kind);
 
       const map1 = new Map(docs1.map((d) => [d.key, d]));
       const map2 = new Map(docs2.map((d) => [d.key, d]));
@@ -822,6 +828,11 @@
       for (const rKey of resourceKeys) {
         const d1 = map1.get(rKey);
         const d2 = map2.get(rKey);
+        const docKind = (d1 && d1.kind) || (d2 && d2.kind) || 'Resource';
+
+        if (opts.kindFilter && opts.kindFilter !== 'ALL' && docKind !== opts.kindFilter) {
+          continue;
+        }
 
         const filt1 = d1
           ? filterLinesWithExclusions(d1.lines, compiledPatterns, { blockAware: opts.blockAware, isDiffFormat: false })
@@ -851,6 +862,7 @@
 
         evaluatedResources.push({
           title: `${rKey} (${titleSuffix})`,
+          kind: docKind,
           addedCount: resAdded,
           removedCount: resRemoved,
           hasError: false,
@@ -862,8 +874,8 @@
       let status = 'clean';
       if (errorNotes.length > 0) status = 'error';
       else if (m1 && m1.status === 'not-deployed' && (!m2 || m2.status === 'not-deployed')) status = 'skipped';
-      else if (!m1 && m2) status = 'only-env2';
-      else if (m1 && !m2) status = 'only-env1';
+      else if (!m1 && m2 && (!opts.kindFilter || opts.kindFilter === 'ALL')) status = 'only-env2';
+      else if (m1 && !m2 && (!opts.kindFilter || opts.kindFilter === 'ALL')) status = 'only-env1';
       else if (addedCount > 0 || removedCount > 0) status = 'changed';
 
       return {
@@ -885,6 +897,7 @@
       mode: 'env-vs-env',
       env1,
       env2,
+      kinds: Array.from(allKinds).sort(),
       microservices
     };
   }

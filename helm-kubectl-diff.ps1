@@ -28,6 +28,9 @@ param(
     [string]$Namespace = 'acm',
     [string]$Chart,
     [string]$Tag = '',
+    [string]$ImageRegistry = 'artifact.it.att.com',
+    [switch]$SkipInfraValues,
+    [string[]]$ExtraValuesFiles = @(),
     [string]$OutputDirectory = '.',
     [switch]$DiscoverClusterOnly = $true,
     [switch]$IncludeSecrets
@@ -319,20 +322,56 @@ try {
             continue
         }
 
+        $baseChartValues = Join-Path $chartPath 'values.yaml'
+        $parentValues = Join-Path (Split-Path $chartPath -Parent) 'values.yaml'
         $chartValues = Join-Path $chartPath "$Environment-$Region-values.yaml"
+        if (-not (Test-Path $chartValues -PathType Leaf)) {
+            $altChartValues = Get-ChildItem -Path $chartPath -Filter "$Environment-$Region-values*" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($altChartValues) {
+                $chartValues = $altChartValues.FullName
+            }
+        }
         $infraValues = Join-Path $RepoRoot "deployments\azure-pipelines\vars\$Environment-cmpaas-$Region.yaml"
 
-        if (-not (Test-Path $chartValues -PathType Leaf)) {
+        if (-not (Test-Path $chartValues -PathType Leaf) -and -not (Test-Path $baseChartValues -PathType Leaf)) {
             $msg = "Microservice values not found: $chartValues - skipping $release"
             Write-Warning $msg
             Add-Content -Path $OutputFile -Value "`r`n$msg" -Encoding UTF8
             continue
         }
-        if (-not (Test-Path $infraValues -PathType Leaf)) {
-            $msg = "Infrastructure values not found: $infraValues - skipping $release"
-            Write-Warning $msg
-            Add-Content -Path $OutputFile -Value "`r`n$msg" -Encoding UTF8
-            continue
+
+        $valuesFiles = [System.Collections.Generic.List[string]]::new()
+        if (Test-Path $baseChartValues -PathType Leaf) {
+            [void]$valuesFiles.Add($baseChartValues)
+        }
+        if ((Test-Path $parentValues -PathType Leaf) -and ($parentValues -ne $baseChartValues)) {
+            [void]$valuesFiles.Add($parentValues)
+        }
+        if (Test-Path $chartValues -PathType Leaf) {
+            [void]$valuesFiles.Add($chartValues)
+        } else {
+            Write-Warning "Environment values not found ($chartValues); using base values.yaml for $release"
+        }
+
+        $usingInfraValues = $false
+        if (-not $SkipInfraValues) {
+            if (Test-Path $infraValues -PathType Leaf) {
+                [void]$valuesFiles.Add($infraValues)
+                $usingInfraValues = $true
+            } else {
+                Write-Warning "Infrastructure values not found ($infraValues); continuing without infra values for $release"
+            }
+        }
+
+        foreach ($extraFile in $ExtraValuesFiles) {
+            if (-not [string]::IsNullOrWhiteSpace($extraFile)) {
+                $resolvedExtra = if ([System.IO.Path]::IsPathRooted($extraFile)) { $extraFile } else { Join-Path $RepoRoot $extraFile }
+                if (Test-Path $resolvedExtra -PathType Leaf) {
+                    [void]$valuesFiles.Add($resolvedExtra)
+                } else {
+                    Write-Warning "Extra values file not found: $resolvedExtra"
+                }
+            }
         }
 
         $releaseName = if ($releaseNameOverrides.ContainsKey($release)) {
@@ -349,19 +388,29 @@ try {
         [void]$msSb.AppendLine('')
         [void]$msSb.AppendLine("- Helm release: ``$releaseName``")
         [void]$msSb.AppendLine("- Chart: ``$chartPath``")
-        [void]$msSb.AppendLine("- Values: ``$chartValues``")
-        [void]$msSb.AppendLine("- Infra: ``$infraValues``")
+        [void]$msSb.AppendLine("- Values: ``$($valuesFiles -join ', ')``")
+        if ($usingInfraValues) {
+            [void]$msSb.AppendLine("- Infra: ``$infraValues``")
+        }
         [void]$msSb.AppendLine('')
 
-        $tplArgs = @(
-            'template', $releaseName, $chartPath,
-            '--namespace', $Namespace,
-            '-f', $chartValues,
-            '-f', $infraValues,
-            '--set', 'global.imageRegistry=artifact.it.att.com'
-        )
+        $tplArgs = [System.Collections.Generic.List[string]]::new()
+        [void]$tplArgs.Add('template')
+        [void]$tplArgs.Add($releaseName)
+        [void]$tplArgs.Add($chartPath)
+        [void]$tplArgs.Add('--namespace')
+        [void]$tplArgs.Add($Namespace)
+        foreach ($vf in $valuesFiles) {
+            [void]$tplArgs.Add('-f')
+            [void]$tplArgs.Add($vf)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ImageRegistry)) {
+            [void]$tplArgs.Add('--set')
+            [void]$tplArgs.Add("global.imageRegistry=$ImageRegistry")
+        }
 
-        $tplOutput = & helm @tplArgs 2>&1
+        $tplArgArray = $tplArgs.ToArray()
+        $tplOutput = & helm @tplArgArray 2>&1
         $tplExit = $LASTEXITCODE
         $tplText = ($tplOutput | ForEach-Object { Remove-AnsiEscapeSequences $_.ToString() }) -join "`n"
 

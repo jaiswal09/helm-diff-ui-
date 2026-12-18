@@ -296,6 +296,103 @@ metadata:
   assert.ok(kHtml.includes('Helm Repo vs kubectl diff'));
   assert.ok(kHtml.includes('Cluster &rarr; Repo'));
 
+  // 6. Kubectl Env-vs-Env snapshot parsing (- Source: kubectl) and Kind filter
+  const kubectlEnvFile = `# Kubectl Environment Comparison Snapshot
+
+## Environment Snapshot: dev1
+
+- Date: 2026-12-18 12:00:00
+- Source: kubectl
+- Environment: dev1
+- Region: eastus2
+- Kubernetes context: aks-dev1
+- Namespace: acm
+
+### Microservice: billing
+
+- Helm release: \`billing\`
+- Status: \`live-kubectl\`
+- Resources: \`2\`
+
+\`\`\`yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: billing-config
+data:
+  LOG_LEVEL: DEBUG
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: azure-keyvault-billing
+spec:
+  provider: azure
+\`\`\`
+
+---
+
+## Environment Snapshot: qa1
+
+- Date: 2026-12-18 12:05:00
+- Source: kubectl
+- Environment: qa1
+- Region: eastus2
+- Kubernetes context: aks-qa1
+- Namespace: acm
+
+### Microservice: billing
+
+- Helm release: \`billing\`
+- Status: \`live-kubectl\`
+- Resources: \`2\`
+
+\`\`\`yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: billing-config
+data:
+  LOG_LEVEL: INFO
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: azure-keyvault-billing
+spec:
+  provider: azure
+\`\`\`
+`;
+
+  const kEnvs = Engine.parseEnvSnapshotFile(kubectlEnvFile);
+  assert.equal(kEnvs.length, 2);
+  assert.equal(kEnvs[0].source, 'kubectl');
+  assert.equal(kEnvs[1].source, 'kubectl');
+
+  const kEnvAll = Engine.evaluateEnvComparison(kEnvs[0], kEnvs[1], [], { kindFilter: 'ALL' });
+  assert.deepEqual(kEnvAll.kinds, ['ConfigMap', 'SecretProviderClass']);
+  assert.equal(kEnvAll.microservices[0].addedCount, 1);
+  assert.equal(kEnvAll.microservices[0].removedCount, 1);
+
+  const kEnvOnlySpc = Engine.evaluateEnvComparison(kEnvs[0], kEnvs[1], [], { kindFilter: 'SecretProviderClass' });
+  assert.equal(kEnvOnlySpc.microservices[0].status, 'clean');
+  assert.equal(kEnvOnlySpc.microservices[0].resources.length, 1);
+
+  const kEnvHtml = Exporter.generateStandaloneHtmlReport({
+    mode: 'kubectl-env-vs-env',
+    title: 'kubectl Env vs kubectl Env — dev1 vs qa1',
+    tag: 'env-parity',
+    selectedMs: 'ALL',
+    exclusions: [],
+    env1: kEnvs[0],
+    env2: kEnvs[1],
+    kindFilter: 'ConfigMap',
+    items: kEnvAll.microservices
+  });
+  assert.ok(kEnvHtml.includes('kubectl Env vs kubectl Env'));
+  assert.ok(kEnvHtml.includes('Live kubectl'));
+  assert.ok(kEnvHtml.includes('Kind Filter:'));
+
   console.log('Unit tests passed!');
 }
 
